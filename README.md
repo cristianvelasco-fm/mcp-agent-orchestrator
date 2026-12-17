@@ -1,0 +1,105 @@
+# mcp-agent-orchestrator
+
+A lightweight, production-minded orchestration layer for LLM agents.
+
+This is a sanitized extract of patterns I run in production (a precision-agriculture
+platform serving customers in three countries): strict tool validation, read/write
+guardrails with human approval, bounded retries with circuit breakers, structured
+audit logging, and regression evals as a release gate. All data here is synthetic;
+the real integrations are replaced by in-memory fakes so everything runs with no
+credentials.
+
+## Why a custom layer instead of a heavy agent framework
+
+In production the properties that matter are controllability, debuggability and
+testability. Opinionated frameworks hide the loop; when something misbehaves at
+2 a.m., the loop is exactly what you need to read. This orchestrator is a small,
+explicit state machine (~150 lines) where every transition is visible, every
+failure mode is typed, and the whole thing is unit-testable without network access.
+MCP standardizes how tools plug in; the policy around them stays ours.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[User / Chat UI] --> API[FastAPI backend]
+    API --> ORCH[Orchestrator loop]
+    ORCH -->|task routing| LLM[Model client\nreasoning: gpt-4o\nrouting: gpt-4o-mini]
+    ORCH --> REG[Tool registry\nPydantic schemas]
+    REG --> GUARD[Guardrails\nallowlist, rate limit,\nread/write + approval]
+    GUARD --> RES[Resilience\ntimeout, max 2 retries,\ncircuit breaker]
+    RES --> T1[READ: equipment_lookup\nmachinery telemetry API]
+    RES --> T2[READ: knowledge_search\nvector + hybrid index]
+    RES --> T3[WRITE: work_order_create\nrequires human approval]
+    T1 & T2 & T3 --> AUD[(Audit log)]
+    ORCH --> AUD
+    subgraph State
+        REDIS[(Short-term:\nconversation state)]
+        PG[(Long-term:\nmetadata + embeddings)]
+    end
+    API --- State
+```
+
+## Safety model
+
+1. **Validation before execution.** Every tool argument set is validated against
+   a strict Pydantic schema (`extra="forbid"`). Invalid arguments never execute
+   and never blind-retry: the model receives the validation errors and must
+   correct them.
+2. **Authorization lives outside the prompt.** Allowlists, tenant isolation and
+   rate limits are enforced in code from the authenticated session, never from
+   instructions. Prompt rules are defense-in-depth, not the boundary.
+3. **Read/write separation.** READ tools execute directly. WRITE tools stop at
+   an approval gate and return a prepared request for a human to approve; the
+   approval token is one-shot and cannot be minted by the model.
+4. **Injection is assumed.** Retrieved content is fenced as inert data; nothing
+   inside it can change the execution policy. The real controls are in steps 1-3.
+5. **Everything is audited**: who asked, what the model wanted, what was rejected
+   and why, what executed, latency and token cost.
+
+## Reliability
+
+Tool calls run under a timeout, at most 2 retries with exponential backoff and
+jitter (only for retryable failures), and a per-tool circuit breaker that fails
+fast while a dependency is flapping and probes again after a cooldown. Write
+operations are idempotent by key, so a retried request cannot duplicate a side
+effect. These rules exist because each of them has a production incident behind it.
+
+## Evals as a release gate
+
+`evals/golden_dataset.jsonl` holds questions with expected tool calls and
+grounded answers. `evals/run_evals.py` scores tool accuracy, grounding (including
+"must admit unknown" cases, the hallucination guard) and safety (approval gates),
+and fails the build under threshold. Prompt and model changes are treated like
+code changes: tested, versioned and measured. CI runs both unit tests and evals
+on every push.
+
+## Run it
+
+```bash
+pip install -e ".[dev]"
+pytest -q                 # unit tests
+python evals/run_evals.py # regression evals
+```
+
+## Layout
+
+```
+src/orchestrator/
+  orchestrator.py   # the agent loop (plan -> validate -> execute -> observe)
+  llm.py            # model client protocol + task router
+  guardrails.py     # allowlist, rate limit, approval gate, context fencing
+  resilience.py     # timeout, bounded retries, circuit breaker
+  audit.py          # structured audit log
+  mcp_client.py     # MCP transport adapter (remote tools as executors)
+  tools/
+    schemas.py      # strict Pydantic schemas per tool
+    registry.py     # registration + validation
+    examples.py     # synthetic executors (no credentials, no real data)
+evals/              # golden dataset + release-gate runner
+tests/              # unit tests incl. scripted LLM double
+```
+
+## License
+
+MIT

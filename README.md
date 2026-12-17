@@ -1,5 +1,11 @@
 # mcp-agent-orchestrator
 
+[![CI](https://github.com/cristianvelasco-fm/mcp-agent-orchestrator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/cristianvelasco-fm/mcp-agent-orchestrator/actions/workflows/ci.yml)
+![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+![typed: mypy strict](https://img.shields.io/badge/typed-mypy%20strict-blue)
+[![code style: ruff](https://img.shields.io/badge/code%20style-ruff-261230)](https://github.com/astral-sh/ruff)
+
 A lightweight, production-minded orchestration layer for LLM agents.
 
 This repository distills patterns I apply when taking LLM agents to production:
@@ -97,6 +103,14 @@ action's digest, so a retry or a re-approval of the same action cannot duplicate
 the side effect. Each of these rules exists because skipping it eventually causes
 an incident.
 
+## Design decisions
+
+Architecture decision records live in [`docs/adr/`](docs/adr/README.md):
+
+- [ADR-0001](docs/adr/0001-explicit-agent-loop-over-framework.md): a small explicit state machine instead of an agent framework; MCP is only the tool transport.
+- [ADR-0002](docs/adr/0002-action-bound-human-approval.md): human approval is bound to a digest of the exact action and executed without the model.
+- [ADR-0003](docs/adr/0003-typed-failures-and-provider-neutral-messages.md): failures are typed and fed back to the model; messages are provider-neutral.
+
 ## Evals as a release gate
 
 `evals/golden_dataset.jsonl` holds questions with expected tool calls and
@@ -107,18 +121,37 @@ push. Today the gate runs against a scripted model double, so it verifies the
 harness and policy (tool routing, approval gate, grounding checks), not a live
 model's quality; live-model evals are on the roadmap.
 
+## Known limitations
+
+- No provider adapter ships yet; `LLMClient` is a protocol you implement.
+- One tool call per model turn.
+- The approval store is in-memory, so it is single-process.
+- Evals in CI run against a scripted model double, not a live model.
+- The MCP adapter has no concrete transport yet.
+- `tenant_id` is carried through the session but not enforced.
+
 ## Roadmap
 
 - Live-model evals and a retrieval (RAG) pipeline with grounding, citation and cost metrics.
 - A real MCP transport (official SDK, stdio) with schemas imported from `tools/list`.
 - An MCP server for microcontroller hardware (ESP32/Arduino) where actuators are WRITE tools behind the human approval gate.
 
-## Run it
+## Quickstart
 
 ```bash
 pip install -e ".[dev]"
 pytest -q                 # unit tests
 python evals/run_evals.py # regression evals
+```
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pre-commit install
+ruff check . && ruff format --check .
+mypy
+pytest --cov
 ```
 
 ## Layout
@@ -135,6 +168,7 @@ src/orchestrator/
     schemas.py      # strict Pydantic schemas per tool
     registry.py     # registration + validation
     examples.py     # synthetic executors (no credentials, no real data)
+docs/adr/           # architecture decision records
 evals/              # golden dataset + release-gate runner
 tests/              # unit tests incl. scripted LLM double
 ```

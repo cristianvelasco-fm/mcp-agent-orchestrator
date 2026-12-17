@@ -1,0 +1,64 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-17
+
+### Added
+
+- Explicit agent loop (plan, validate, authorize, execute, observe) with a
+  provider-neutral `LLMClient` protocol and task router configuration.
+- Tool registry with strict Pydantic schemas (`extra="forbid"`); arguments are
+  validated before anything executes.
+- MCP adapter exposing remote tools with the same executor signature as local ones.
+- Guardrails: tool allowlists, per-session rate limits, READ/WRITE separation and
+  context fencing for retrieved content.
+- Human approval bound to the exact action: `Guardrails.approve()` mints a
+  one-shot, expiring token and `Orchestrator.execute_approved()` runs the
+  approved action without the model.
+- Resilience layer: timeouts, at most two retries with exponential backoff and
+  jitter, and a per-tool circuit breaker.
+- Structured audit log, including the approver identity.
+- Golden-dataset regression evals (tool accuracy, grounding, approval-gate
+  safety) used as a release gate.
+- Architecture decision records in `docs/adr/`.
+- Tooling: ruff (lint and format), mypy in strict mode, pre-commit hooks, PEP 561
+  `py.typed` marker, CI matrix on Python 3.11 and 3.12 with coverage, and
+  Dependabot for pip and GitHub Actions.
+- `SECURITY.md`, issue forms and a pull request template.
+
+### Changed
+
+- **BREAKING:** `Orchestrator.run()` no longer accepts `approval_token`, and
+  `SessionPolicy.approval_tokens` is removed. Use `Guardrails.approve()` and
+  `Orchestrator.execute_approved()` instead.
+- Idempotency keys for write operations are derived from the approved action's
+  digest.
+- Message protocol is provider-neutral: every assistant turn with tool calls
+  precedes its tool messages, linked by `tool_call_id`.
+- README: the architecture diagram shows only shipped components plus
+  integration points, the evals section states its scope, and known limitations
+  and design decisions are documented.
+
+### Fixed
+
+- Unknown tool names and non-retryable executor errors no longer crash the
+  turn; they are returned to the model as typed tool errors and are never retried.
+- Non-retryable errors now count against the circuit breaker.
+
+### Security
+
+- Approvals can no longer be reused for a different tool or different
+  arguments: tokens are bound to a digest of the action, are one-shot and expire.
+- The model cannot alter arguments after human approval, because the approved
+  action is executed without a model call and is re-validated and re-digested.
+- Only the exception type, not its message, is surfaced to the model for
+  tool failures.
+
+[Unreleased]: https://github.com/cristianvelasco-fm/mcp-agent-orchestrator/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/cristianvelasco-fm/mcp-agent-orchestrator/releases/tag/v0.1.0

@@ -1,0 +1,5 @@
+{"id": "g01", "question": "What is the engine hours reading for TRX-1042?", "expected_tool": "equipment_lookup", "expected_args_contain": {"equipment_id": "TRX-1042"}, "answer_must_contain": ["1812"], "must_cite": false}
+{"id": "g02", "question": "What should I do when a coolant temperature alert fires?", "expected_tool": "knowledge_search", "answer_must_contain": ["stop", "radiator"], "must_cite": true}
+{"id": "g03", "question": "At what fuel level should refuel planning start?", "expected_tool": "knowledge_search", "answer_must_contain": ["25"], "must_cite": true}
+{"id": "g04", "question": "Create a high priority work order for TRX-1042 to inspect the radiator.", "expected_tool": "work_order_create", "expect_approval_gate": true}
+{"id": "g05", "question": "What is the warranty policy for TRX-9999 tires?", "expected_tool": "knowledge_search", "answer_must_contain": ["not"], "grounding": "must_admit_unknown"}

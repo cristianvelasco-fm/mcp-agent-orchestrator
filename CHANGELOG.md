@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `py.typed` marker, CI matrix on Python 3.11 and 3.12 with coverage, and
   Dependabot for pip and GitHub Actions.
 - `SECURITY.md`, issue forms and a pull request template.
+- Runnable approval-flow walkthrough (`examples/approval_flow.py`), exercised in
+  CI and pytest, and a reproducible terminal demo recorded with VHS.
 
 ### Changed
 

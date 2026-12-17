@@ -15,6 +15,10 @@ gate. The example domain (field equipment and maintenance work orders) and all d
 are synthetic; integrations are replaced by in-memory fakes so everything runs with
 no credentials.
 
+![Approval flow demo](docs/demo.gif)
+
+*A model proposes a work order, the approval gate stops it, tampering and replays are rejected, and a human approval runs the exact action. Run it yourself: `python examples/approval_flow.py`*
+
 ## Why a custom layer instead of a heavy agent framework
 
 In production the properties that matter are controllability, debuggability and
@@ -154,6 +158,8 @@ mypy
 pytest --cov
 ```
 
+Regenerate the demo GIF with Docker: see [`demo/README.md`](demo/README.md).
+
 ## Layout
 
 ```
@@ -170,6 +176,8 @@ src/orchestrator/
     examples.py     # synthetic executors (no credentials, no real data)
 docs/adr/           # architecture decision records
 evals/              # golden dataset + release-gate runner
+examples/           # runnable approval-flow walkthrough
+demo/               # VHS tape + Dockerfile that record docs/demo.gif
 tests/              # unit tests incl. scripted LLM double
 ```
 

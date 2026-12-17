@@ -73,3 +73,7 @@ jobs:
       - run: pip install -e ".[dev]"
       - name: Regression evals (release gate)
         run: python evals/run_evals.py
+      - name: Approval-flow example
+        env:
+          NO_COLOR: "1"
+        run: python examples/approval_flow.py

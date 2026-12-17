@@ -53,13 +53,15 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # The eval runner is a script: it extends sys.path before importing the package.
 "evals/run_evals.py" = ["E402"]
+# Same for the example: it works from a plain checkout without installing.
+"examples/approval_flow.py" = ["E402"]
 
 [tool.ruff.format]
 
 [tool.mypy]
 strict = true
 python_version = "3.11"
-files = ["src"]
+files = ["src", "examples"]
 plugins = ["pydantic.mypy"]
 
 [tool.pydantic-mypy]

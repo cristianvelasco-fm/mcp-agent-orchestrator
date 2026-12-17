@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from .audit import AuditLog
-from .guardrails import ApprovalRequired, Guardrails, GuardrailViolation
+from .guardrails import ApprovalRequired, Guardrails, GuardrailViolation, PendingAction
 from .llm import SYSTEM_PROMPT, LLMClient, ModelConfig, ModelResponse, Task
 from .resilience import CircuitBreaker, CircuitOpen, RetryableError, call_with_resilience
 from .tools.registry import InvalidToolArgs, ToolNotFound, ToolRegistry
@@ -41,12 +41,53 @@ class Orchestrator:
             self.breakers[tool] = CircuitBreaker(name=tool)
         return self.breakers[tool]
 
+    async def execute_approved(self, session_id: str, pending: dict, approval_token: str) -> dict:
+        """Execute exactly the action a human approved, with no model call.
+
+        The pending dict is re-validated and re-digested, so neither the tool
+        nor its arguments can differ from what the human reviewed.
+        """
+        tool_name = pending["tool"]
+        args = self.registry.validate(tool_name, pending["args"])
+        spec = self.registry.get(tool_name)
+        recomputed = PendingAction.of(tool_name, args)
+        if recomputed.digest != pending["digest"]:
+            self.audit.tool_rejected(session_id, tool_name, "pending_action_tampered")
+            raise ApprovalRequired(recomputed, "pending_action_tampered")
+
+        try:
+            approval = self.guardrails.authorize(spec, args, approval_token)
+        except ApprovalRequired as e:
+            self.audit.tool_rejected(session_id, tool_name, e.reason)
+            raise
+        except GuardrailViolation as e:
+            self.audit.tool_rejected(session_id, tool_name, str(e))
+            raise
+
+        # The orchestrator, not the model, supplies the idempotency key so
+        # re-approving the same action cannot create a duplicate.
+        if "idempotency_key" in type(args).model_fields and args.idempotency_key is None:
+            args = args.model_copy(update={"idempotency_key": recomputed.digest[:32]})
+
+        if approval is not None:
+            self.audit.approval_used(session_id, tool_name, recomputed.digest, approval.approver_id)
+
+        t0 = time.monotonic()
+        try:
+            result = await call_with_resilience(
+                lambda: spec.executor(args), self._breaker(tool_name)
+            )
+        except Exception:
+            self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t0) * 1000, ok=False)
+            raise
+        self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t0) * 1000, ok=True)
+        return result
+
     async def run(
         self,
         session_id: str,
         user_message: str,
         history: list[dict] | None = None,
-        approval_token: str | None = None,
     ) -> AgentResult:
         messages = list(history or [])
         messages.append({"role": "user", "content": user_message})
@@ -100,18 +141,20 @@ class Orchestrator:
 
             spec = self.registry.get(tool_name)
 
-            # 2) Authorize: allowlist, rate limit, read/write policy.
+            # 2) Authorize: allowlist, rate limit, read/write policy. WRITE
+            #    tools always stop here; approvals never enter the model loop
+            #    (see execute_approved).
             try:
-                self.guardrails.authorize(spec, approval_token)
-            except ApprovalRequired:
-                self.audit.tool_rejected(session_id, tool_name, "approval_required")
+                self.guardrails.authorize(spec, args)
+            except ApprovalRequired as e:
+                self.audit.tool_rejected(session_id, tool_name, e.reason)
                 return AgentResult(
                     answer=(
                         "This action changes data and needs a human approval. "
                         "I prepared the request; please review and approve it."
                     ),
                     steps=step,
-                    pending_approval={"tool": tool_name, "args": args.model_dump(mode="json")},
+                    pending_approval=e.pending.to_dict(),
                 )
             except GuardrailViolation as e:
                 self.audit.tool_rejected(session_id, tool_name, str(e))

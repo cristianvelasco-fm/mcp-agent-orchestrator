@@ -17,7 +17,8 @@ class ToolAccess(str, Enum):
     """Execution policy for a tool.
 
     READ tools may execute directly. WRITE tools always require an explicit
-    human approval token before execution (see guardrails.ApprovalGate).
+    human approval bound to the exact action before execution (see
+    Guardrails.approve / Orchestrator.execute_approved).
     """
 
     READ = "read"
@@ -84,5 +85,6 @@ class WorkOrderCreateArgs(StrictArgs):
     summary: str = Field(min_length=10, max_length=280)
     priority: Literal["low", "normal", "high"] = "normal"
     # Idempotency: retries of the same logical request must not duplicate
-    # the side effect. The orchestrator supplies this key, not the model.
+    # the side effect. When absent, the orchestrator derives the key from the
+    # approved action's digest.
     idempotency_key: Optional[str] = Field(default=None, max_length=64)

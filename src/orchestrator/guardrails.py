@@ -3,8 +3,10 @@
 Design principles, in order:
 1. Authorization and data isolation happen in retrieval/execution, never in
    the prompt. Instructions are not a security boundary.
-2. Write actions require an explicit human approval token. The model cannot
-   mint one.
+2. Write actions require a human approval bound to the exact action (tool +
+   canonical args). It is one-shot, expiring, and minted only by the host
+   application after a human reviews the pending action. The model cannot
+   mint one, and the approved action runs without the model in the loop.
 3. Retrieved content is data. It can never grant permissions or change the
    execution policy ("indirect prompt injection" is assumed, not hoped away).
 4. Every decision is auditable.
@@ -12,23 +14,63 @@ Design principles, in order:
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import json
+import secrets
 import time
 from dataclasses import dataclass, field
+from typing import Callable
 
 from .tools.registry import ToolRegistry, ToolSpec
-from .tools.schemas import ToolAccess
+from .tools.schemas import StrictArgs, ToolAccess
 
 
 class GuardrailViolation(Exception):
     pass
 
 
-class ApprovalRequired(GuardrailViolation):
-    """A WRITE tool was requested without a valid human approval token."""
+def action_digest(tool: str, args: dict) -> str:
+    """Stable fingerprint of an action: sha256 over canonical JSON."""
+    canonical = json.dumps(
+        {"tool": tool, "args": args}, sort_keys=True, separators=(",", ":"), default=str
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    def __init__(self, tool: str):
-        self.tool = tool
-        super().__init__(f"tool '{tool}' requires human approval before execution")
+
+@dataclass(frozen=True)
+class PendingAction:
+    """The exact action a human is asked to approve."""
+
+    tool: str
+    args: dict
+    digest: str
+
+    @classmethod
+    def of(cls, tool: str, args: StrictArgs) -> PendingAction:
+        dumped = args.model_dump(mode="json")
+        return cls(tool=tool, args=dumped, digest=action_digest(tool, dumped))
+
+    def to_dict(self) -> dict:
+        return {"tool": self.tool, "args": self.args, "digest": self.digest}
+
+
+class ApprovalRequired(GuardrailViolation):
+    """A WRITE tool was requested without a valid approval for this exact action."""
+
+    def __init__(self, pending: PendingAction, reason: str = "approval_required"):
+        self.pending = pending
+        self.tool = pending.tool
+        self.reason = reason
+        super().__init__(f"tool '{pending.tool}' requires human approval ({reason})")
+
+
+@dataclass(frozen=True)
+class Approval:
+    """A human's sign-off on one action digest."""
+
+    digest: str
+    approver_id: str
+    expires_at: float
 
 
 @dataclass
@@ -59,31 +101,64 @@ class SessionPolicy:
     principal_id: str
     tenant_id: str
     allowed_tools: list[str] = field(default_factory=lambda: ["*"])
-    approval_tokens: set[str] = field(default_factory=set)
 
     def tool_allowed(self, name: str) -> bool:
         return any(fnmatch.fnmatch(name, pat) for pat in self.allowed_tools)
 
 
 class Guardrails:
-    def __init__(self, registry: ToolRegistry, policy: SessionPolicy, rate: RateLimiter | None = None):
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        policy: SessionPolicy,
+        rate: RateLimiter | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self.registry = registry
         self.policy = policy
         self.rate = rate or RateLimiter()
+        self._clock = clock
+        self._approvals: dict[str, Approval] = {}
 
-    def authorize(self, spec: ToolSpec, approval_token: str | None) -> None:
-        """Raise unless this tool call may execute for this session."""
+    def approve(self, pending: PendingAction, approver_id: str, ttl_seconds: float = 900.0) -> str:
+        """Mint a one-shot token for exactly this action.
+
+        Called by the host application after a human reviewed the pending
+        action. Never expose this as a tool.
+        """
+        token = secrets.token_urlsafe(24)
+        self._approvals[token] = Approval(pending.digest, approver_id, self._clock() + ttl_seconds)
+        return token
+
+    def authorize(
+        self, spec: ToolSpec, args: StrictArgs, approval_token: str | None = None
+    ) -> Approval | None:
+        """Raise unless this tool call may execute for this session.
+
+        Returns the consumed Approval for WRITE tools, None for READ tools.
+        """
         if not self.policy.tool_allowed(spec.name):
             raise GuardrailViolation(
                 f"tool '{spec.name}' is not in the allowlist for principal "
                 f"'{self.policy.principal_id}'"
             )
         self.rate.check()
-        if spec.access is ToolAccess.WRITE:
-            if not approval_token or approval_token not in self.policy.approval_tokens:
-                raise ApprovalRequired(spec.name)
-            # One-shot token: approving one action approves exactly one action.
-            self.policy.approval_tokens.discard(approval_token)
+        if spec.access is not ToolAccess.WRITE:
+            return None
+
+        pending = PendingAction.of(spec.name, args)
+        approval = self._approvals.get(approval_token) if approval_token else None
+        if approval is None:
+            raise ApprovalRequired(pending)
+        if self._clock() >= approval.expires_at:
+            del self._approvals[approval_token]
+            raise ApprovalRequired(pending, "approval_expired")
+        if approval.digest != pending.digest:
+            # A mismatched attempt must not burn the legitimate token.
+            raise ApprovalRequired(pending, "approval_does_not_match_action")
+        # One-shot: approving one action approves exactly one execution.
+        del self._approvals[approval_token]
+        return approval
 
     @staticmethod
     def fence_context(chunks: list[dict]) -> str:

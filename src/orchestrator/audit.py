@@ -41,6 +41,9 @@ class AuditLog:
     def tool_executed(self, session: str, tool: str, ms: float, ok: bool) -> dict:
         return self.emit("tool.executed", session=session, tool=tool, duration_ms=ms, ok=ok)
 
+    def approval_used(self, session: str, tool: str, digest: str, approver: str) -> dict:
+        return self.emit("approval.used", session=session, tool=tool, digest=digest, approver=approver)
+
     def model_call(self, session: str, model: str, in_tokens: int, out_tokens: int, ms: float) -> dict:
         return self.emit(
             "model.call",

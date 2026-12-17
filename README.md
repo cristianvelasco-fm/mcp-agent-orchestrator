@@ -60,23 +60,42 @@ reasoning and routing model names, but the loop currently uses only the reasonin
 2. **Authorization lives outside the prompt.** Tool allowlists (glob patterns) and
    per-session rate limits are enforced in code from the authenticated session
    policy, never from instructions. Prompt rules are defense-in-depth, not the boundary.
-3. **Read/write separation.** READ tools execute directly. WRITE tools stop at
-   an approval gate and return a prepared request for a human to approve; the
-   approval token is one-shot and cannot be minted by the model.
+3. **Read/write separation.** READ tools execute directly. A WRITE tool requested
+   by the model always stops at an approval gate and returns the pending action
+   with a digest of the tool and its canonical arguments. Approval is bound to
+   that exact action: the token is one-shot, expiring, and minted only by the
+   host application after human review (never exposed as a tool). The approved
+   action then runs without the model in the loop, so the model cannot swap
+   arguments after approval.
 4. **Injection is assumed.** Retrieved content is fenced as inert data; nothing
    inside it can change the execution policy. The real controls are in steps 1-3.
 5. **Failures are typed, never fatal.** Unknown tool names and non-retryable tool
    errors are returned to the model as structured failures; they never crash the turn.
-6. **Everything is audited**: who asked, what the model wanted, what was rejected
-   and why, what executed, latency and token cost.
+6. **Everything is audited**: who asked, who approved, what the model wanted, what
+   was rejected and why, what executed, latency and token cost.
+
+### Approval flow
+
+```python
+from orchestrator import PendingAction
+
+result = await agent.run("s1", "Open a work order for pump P-101")
+if result.pending_approval:  # the human reviews tool + args, then approves
+    token = agent.guardrails.approve(
+        PendingAction(**result.pending_approval), approver_id="supervisor-7"
+    )
+    outcome = await agent.execute_approved("s1", result.pending_approval, token)
+```
 
 ## Reliability
 
 Tool calls run under a timeout, at most 2 retries with exponential backoff and
 jitter (only for retryable failures), and a per-tool circuit breaker that fails
 fast while a dependency is flapping and probes again after a cooldown. Write
-operations are idempotent by key, so a retried request cannot duplicate a side
-effect. Each of these rules exists because skipping it eventually causes an incident.
+operations are idempotent by key, and the key is derived from the approved
+action's digest, so a retry or a re-approval of the same action cannot duplicate
+the side effect. Each of these rules exists because skipping it eventually causes
+an incident.
 
 ## Evals as a release gate
 
@@ -91,7 +110,6 @@ model's quality; live-model evals are on the roadmap.
 ## Roadmap
 
 - Live-model evals and a retrieval (RAG) pipeline with grounding, citation and cost metrics.
-- Approval tokens bound to the exact action (tool + canonical arguments).
 - A real MCP transport (official SDK, stdio) with schemas imported from `tools/list`.
 - An MCP server for microcontroller hardware (ESP32/Arduino) where actuators are WRITE tools behind the human approval gate.
 

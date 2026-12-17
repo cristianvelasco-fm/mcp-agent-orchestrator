@@ -1,0 +1,131 @@
+"""The agent loop: plan -> validate -> execute -> observe, bounded.
+
+This is deliberately a small, explicit state machine rather than a framework.
+In production the properties that matter are controllability, debuggability
+and testability: every transition is visible, every failure mode is typed,
+and the whole loop is a few hundred lines you can read in one sitting.
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+from .audit import AuditLog
+from .guardrails import ApprovalRequired, Guardrails, GuardrailViolation
+from .llm import SYSTEM_PROMPT, LLMClient, ModelConfig, ModelResponse, Task
+from .resilience import CircuitBreaker, CircuitOpen, RetryableError, call_with_resilience
+from .tools.registry import InvalidToolArgs, ToolRegistry
+
+MAX_STEPS = 6  # hard ceiling on tool hops per user turn
+
+
+@dataclass
+class AgentResult:
+    answer: str
+    steps: int
+    pending_approval: dict | None = None  # set when a WRITE tool awaits a human
+
+
+@dataclass
+class Orchestrator:
+    llm: LLMClient
+    registry: ToolRegistry
+    guardrails: Guardrails
+    audit: AuditLog
+    config: ModelConfig = field(default_factory=ModelConfig)
+    breakers: dict[str, CircuitBreaker] = field(default_factory=dict)
+
+    def _breaker(self, tool: str) -> CircuitBreaker:
+        if tool not in self.breakers:
+            self.breakers[tool] = CircuitBreaker(name=tool)
+        return self.breakers[tool]
+
+    async def run(
+        self,
+        session_id: str,
+        user_message: str,
+        history: list[dict] | None = None,
+        approval_token: str | None = None,
+    ) -> AgentResult:
+        messages = list(history or [])
+        messages.append({"role": "user", "content": user_message})
+        model = self.config.for_task(Task.REASON)
+
+        for step in range(1, MAX_STEPS + 1):
+            t0 = time.monotonic()
+            response: ModelResponse = await self.llm.complete(
+                model=model,
+                system=SYSTEM_PROMPT,
+                messages=messages,
+                tools=self.registry.definitions(),
+                temperature=self.config.temperature,
+            )
+            self.audit.model_call(
+                session_id, model, response.input_tokens, response.output_tokens,
+                (time.monotonic() - t0) * 1000,
+            )
+
+            if not response.wants_tool:
+                return AgentResult(answer=response.text or "", steps=step)
+
+            tool_name, raw_args = response.tool_name, response.tool_args or {}
+            self.audit.tool_requested(session_id, tool_name, raw_args)
+
+            # 1) Validate arguments. Invalid args never execute and never
+            #    blind-retry: the model gets the errors and must correct.
+            try:
+                args = self.registry.validate(tool_name, raw_args)
+            except InvalidToolArgs as e:
+                self.audit.tool_rejected(session_id, tool_name, f"invalid_args: {e.errors}")
+                messages.append(_tool_error(tool_name, f"Invalid arguments: {e.errors}. Correct them and try once more."))
+                continue
+
+            spec = self.registry.get(tool_name)
+
+            # 2) Authorize: allowlist, rate limit, read/write policy.
+            try:
+                self.guardrails.authorize(spec, approval_token)
+            except ApprovalRequired:
+                self.audit.tool_rejected(session_id, tool_name, "approval_required")
+                return AgentResult(
+                    answer=(
+                        "This action changes data and needs a human approval. "
+                        "I prepared the request; please review and approve it."
+                    ),
+                    steps=step,
+                    pending_approval={"tool": tool_name, "args": args.model_dump(mode="json")},
+                )
+            except GuardrailViolation as e:
+                self.audit.tool_rejected(session_id, tool_name, str(e))
+                messages.append(_tool_error(tool_name, f"Not allowed: {e}"))
+                continue
+
+            # 3) Execute under timeout + bounded retries + circuit breaker.
+            t1 = time.monotonic()
+            try:
+                result = await call_with_resilience(
+                    lambda: spec.executor(args), self._breaker(tool_name)
+                )
+            except (RetryableError, CircuitOpen) as e:
+                self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t1) * 1000, ok=False)
+                messages.append(_tool_error(
+                    tool_name,
+                    f"The tool failed ({e}). Answer with what you already have, "
+                    "state explicitly what could not be verified, and do not retry.",
+                ))
+                continue
+
+            self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t1) * 1000, ok=True)
+            messages.append({"role": "tool", "name": tool_name, "content": result})
+
+        return AgentResult(
+            answer=(
+                "I could not complete this within the allowed number of steps. "
+                "Here is what I gathered so far; a human should take a look."
+            ),
+            steps=MAX_STEPS,
+        )
+
+
+def _tool_error(tool: str, message: str) -> dict:
+    return {"role": "tool", "name": tool, "content": {"error": message}}

@@ -5,7 +5,9 @@ Routing rule: the cheapest model that passes evals wins the task.
 - Main reasoning and grounded generation -> large model.
 
 The provider client is a thin protocol so the orchestrator stays testable
-without network access; the OpenAI adapter is the production default.
+without network access. Provider adapters implement `LLMClient` and translate
+the provider-neutral message shape (assistant `tool_calls` plus tool messages
+keyed by `tool_call_id`); no adapter ships in this repo yet.
 """
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ class ModelResponse:
     text: str | None = None
     tool_name: str | None = None
     tool_args: dict | None = None
+    tool_call_id: str | None = None  # provider's id, when it supplies one
     input_tokens: int = 0
     output_tokens: int = 0
 

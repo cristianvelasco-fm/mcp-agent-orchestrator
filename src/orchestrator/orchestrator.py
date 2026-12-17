@@ -8,13 +8,14 @@ and the whole loop is a few hundred lines you can read in one sitting.
 from __future__ import annotations
 
 import time
+import uuid
 from dataclasses import dataclass, field
 
 from .audit import AuditLog
 from .guardrails import ApprovalRequired, Guardrails, GuardrailViolation
 from .llm import SYSTEM_PROMPT, LLMClient, ModelConfig, ModelResponse, Task
 from .resilience import CircuitBreaker, CircuitOpen, RetryableError, call_with_resilience
-from .tools.registry import InvalidToolArgs, ToolRegistry
+from .tools.registry import InvalidToolArgs, ToolNotFound, ToolRegistry
 
 MAX_STEPS = 6  # hard ceiling on tool hops per user turn
 
@@ -71,13 +72,30 @@ class Orchestrator:
             tool_name, raw_args = response.tool_name, response.tool_args or {}
             self.audit.tool_requested(session_id, tool_name, raw_args)
 
+            # Provider-neutral protocol: the assistant turn that requested the
+            # tool precedes every tool message, linked by call id.
+            call_id = response.tool_call_id or f"call_{uuid.uuid4().hex[:12]}"
+            messages.append({
+                "role": "assistant",
+                "content": response.text,
+                "tool_calls": [{"id": call_id, "name": tool_name, "arguments": raw_args}],
+            })
+
             # 1) Validate arguments. Invalid args never execute and never
             #    blind-retry: the model gets the errors and must correct.
             try:
                 args = self.registry.validate(tool_name, raw_args)
+            except ToolNotFound:
+                self.audit.tool_rejected(session_id, tool_name, "unknown_tool")
+                available = ", ".join(d["name"] for d in self.registry.definitions())
+                messages.append(_tool_error(
+                    tool_name, call_id,
+                    f"Tool '{tool_name}' does not exist. Available tools: {available}.",
+                ))
+                continue
             except InvalidToolArgs as e:
                 self.audit.tool_rejected(session_id, tool_name, f"invalid_args: {e.errors}")
-                messages.append(_tool_error(tool_name, f"Invalid arguments: {e.errors}. Correct them and try once more."))
+                messages.append(_tool_error(tool_name, call_id, f"Invalid arguments: {e.errors}. Correct them and try once more."))
                 continue
 
             spec = self.registry.get(tool_name)
@@ -97,7 +115,7 @@ class Orchestrator:
                 )
             except GuardrailViolation as e:
                 self.audit.tool_rejected(session_id, tool_name, str(e))
-                messages.append(_tool_error(tool_name, f"Not allowed: {e}"))
+                messages.append(_tool_error(tool_name, call_id, f"Not allowed: {e}"))
                 continue
 
             # 3) Execute under timeout + bounded retries + circuit breaker.
@@ -109,14 +127,24 @@ class Orchestrator:
             except (RetryableError, CircuitOpen) as e:
                 self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t1) * 1000, ok=False)
                 messages.append(_tool_error(
-                    tool_name,
+                    tool_name, call_id,
                     f"The tool failed ({e}). Answer with what you already have, "
                     "state explicitly what could not be verified, and do not retry.",
                 ))
                 continue
+            except Exception as e:
+                # Non-retryable executor failure: never re-run the same call.
+                self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t1) * 1000, ok=False)
+                messages.append(_tool_error(
+                    tool_name, call_id,
+                    f"The tool failed with a non-retryable error ({type(e).__name__}). "
+                    "Do not call it again with the same arguments; answer with what you "
+                    "have and state what could not be verified.",
+                ))
+                continue
 
             self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t1) * 1000, ok=True)
-            messages.append({"role": "tool", "name": tool_name, "content": result})
+            messages.append({"role": "tool", "tool_call_id": call_id, "name": tool_name, "content": result})
 
         return AgentResult(
             answer=(
@@ -127,5 +155,5 @@ class Orchestrator:
         )
 
 
-def _tool_error(tool: str, message: str) -> dict:
-    return {"role": "tool", "name": tool, "content": {"error": message}}
+def _tool_error(tool: str, call_id: str, message: str) -> dict:
+    return {"role": "tool", "tool_call_id": call_id, "name": tool, "content": {"error": message}}

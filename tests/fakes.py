@@ -12,8 +12,10 @@ class ScriptedLLM:
         self.called_tool: str | None = None
         self.called_args: dict = {}
         self.last_tool_result: dict | None = None
+        self.seen_messages: list[list[dict]] = []  # snapshot per complete() call
 
     async def complete(self, model, system, messages, tools, temperature) -> ModelResponse:
+        self.seen_messages.append([dict(m) for m in messages])
         for m in reversed(messages):
             if m.get("role") == "tool":
                 self.last_tool_result = m.get("content")

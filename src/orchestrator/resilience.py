@@ -91,6 +91,10 @@ async def call_with_resilience(
             delay = BASE_BACKOFF_S * (2**attempt) + random.uniform(0, 0.25)
             await asyncio.sleep(delay)
             attempt += 1
+        except Exception:
+            # Non-retryable: count it against the breaker and surface at once.
+            breaker.on_failure()
+            raise
         else:
             breaker.on_success()
             return result

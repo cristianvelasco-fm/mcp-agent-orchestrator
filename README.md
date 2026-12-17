@@ -2,19 +2,19 @@
 
 A lightweight, production-minded orchestration layer for LLM agents.
 
-This is a sanitized extract of patterns I run in production (a precision-agriculture
-platform serving customers in three countries): strict tool validation, read/write
-guardrails with human approval, bounded retries with circuit breakers, structured
-audit logging, and regression evals as a release gate. All data here is synthetic;
-the real integrations are replaced by in-memory fakes so everything runs with no
-credentials.
+This repository distills patterns I apply when taking LLM agents to production:
+strict tool validation, read/write guardrails with human approval, bounded retries
+with circuit breakers, structured audit logging, and regression evals as a release
+gate. The example domain (field equipment and maintenance work orders) and all data
+are synthetic; integrations are replaced by in-memory fakes so everything runs with
+no credentials.
 
 ## Why a custom layer instead of a heavy agent framework
 
 In production the properties that matter are controllability, debuggability and
 testability. Opinionated frameworks hide the loop; when something misbehaves at
 2 a.m., the loop is exactly what you need to read. This orchestrator is a small,
-explicit state machine (~150 lines) where every transition is visible, every
+explicit state machine (a couple hundred lines) where every transition is visible, every
 failure mode is typed, and the whole thing is unit-testable without network access.
 MCP standardizes how tools plug in; the policy around them stays ours.
 
@@ -22,23 +22,34 @@ MCP standardizes how tools plug in; the policy around them stays ours.
 
 ```mermaid
 flowchart LR
-    U[User / Chat UI] --> API[FastAPI backend]
-    API --> ORCH[Orchestrator loop]
-    ORCH -->|task routing| LLM[Model client\nreasoning: gpt-4o\nrouting: gpt-4o-mini]
+    APP[Host application\ncaller] --> ORCH[Orchestrator loop]
+    ORCH --> LLM[LLMClient protocol]
     ORCH --> REG[Tool registry\nPydantic schemas]
     REG --> GUARD[Guardrails\nallowlist, rate limit,\nread/write + approval]
     GUARD --> RES[Resilience\ntimeout, max 2 retries,\ncircuit breaker]
-    RES --> T1[READ: equipment_lookup\nmachinery telemetry API]
-    RES --> T2[READ: knowledge_search\nvector + hybrid index]
+    RES --> T1[READ: equipment_lookup]
+    RES --> T2[READ: knowledge_search]
     RES --> T3[WRITE: work_order_create\nrequires human approval]
+    RES -.-> MCP[MCP adapter\nremote tools as executors]
     T1 & T2 & T3 --> AUD[(Audit log)]
     ORCH --> AUD
-    subgraph State
-        REDIS[(Short-term:\nconversation state)]
-        PG[(Long-term:\nmetadata + embeddings)]
+    subgraph BYO[Integration points - bring your own]
+        direction TB
+        PROV[Concrete model provider]
+        API[HTTP API]
+        STORE[Conversation store]
+        VEC[Vector index]
     end
-    API --- State
+    LLM -.-> PROV
+    APP -.-> API
+    ORCH -.-> STORE
+    T2 -.-> VEC
+    style BYO stroke-dasharray: 5 5
 ```
+
+`LLMClient` is a protocol: the repository ships no provider adapter, and tests and
+evals drive the loop with a scripted model double. The model config carries separate
+reasoning and routing model names, but the loop currently uses only the reasoning one.
 
 ## Safety model
 
@@ -46,15 +57,17 @@ flowchart LR
    a strict Pydantic schema (`extra="forbid"`). Invalid arguments never execute
    and never blind-retry: the model receives the validation errors and must
    correct them.
-2. **Authorization lives outside the prompt.** Allowlists, tenant isolation and
-   rate limits are enforced in code from the authenticated session, never from
-   instructions. Prompt rules are defense-in-depth, not the boundary.
+2. **Authorization lives outside the prompt.** Tool allowlists (glob patterns) and
+   per-session rate limits are enforced in code from the authenticated session
+   policy, never from instructions. Prompt rules are defense-in-depth, not the boundary.
 3. **Read/write separation.** READ tools execute directly. WRITE tools stop at
    an approval gate and return a prepared request for a human to approve; the
    approval token is one-shot and cannot be minted by the model.
 4. **Injection is assumed.** Retrieved content is fenced as inert data; nothing
    inside it can change the execution policy. The real controls are in steps 1-3.
-5. **Everything is audited**: who asked, what the model wanted, what was rejected
+5. **Failures are typed, never fatal.** Unknown tool names and non-retryable tool
+   errors are returned to the model as structured failures; they never crash the turn.
+6. **Everything is audited**: who asked, what the model wanted, what was rejected
    and why, what executed, latency and token cost.
 
 ## Reliability
@@ -63,16 +76,24 @@ Tool calls run under a timeout, at most 2 retries with exponential backoff and
 jitter (only for retryable failures), and a per-tool circuit breaker that fails
 fast while a dependency is flapping and probes again after a cooldown. Write
 operations are idempotent by key, so a retried request cannot duplicate a side
-effect. These rules exist because each of them has a production incident behind it.
+effect. Each of these rules exists because skipping it eventually causes an incident.
 
 ## Evals as a release gate
 
 `evals/golden_dataset.jsonl` holds questions with expected tool calls and
 grounded answers. `evals/run_evals.py` scores tool accuracy, grounding (including
 "must admit unknown" cases, the hallucination guard) and safety (approval gates),
-and fails the build under threshold. Prompt and model changes are treated like
-code changes: tested, versioned and measured. CI runs both unit tests and evals
-on every push.
+and fails the build under threshold. CI runs both unit tests and evals on every
+push. Today the gate runs against a scripted model double, so it verifies the
+harness and policy (tool routing, approval gate, grounding checks), not a live
+model's quality; live-model evals are on the roadmap.
+
+## Roadmap
+
+- Live-model evals and a retrieval (RAG) pipeline with grounding, citation and cost metrics.
+- Approval tokens bound to the exact action (tool + canonical arguments).
+- A real MCP transport (official SDK, stdio) with schemas imported from `tools/list`.
+- An MCP server for microcontroller hardware (ESP32/Arduino) where actuators are WRITE tools behind the human approval gate.
 
 ## Run it
 

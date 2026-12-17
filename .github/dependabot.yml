@@ -1,20 +1,38 @@
 version: 2
 updates:
+  # This repository is a library: the lower bounds in pyproject.toml express
+  # which versions are compatible, not the latest version available.
+  # "increase-if-necessary" only touches a constraint when a new release
+  # falls outside it, so downstream users keep the widest installable range.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
+    versioning-strategy: increase-if-necessary
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "python"
+    commit-message:
+      prefix: "build"
+      include: "scope"
     groups:
-      python-minor-patch:
-        update-types:
-          - "minor"
-          - "patch"
+      python-dependencies:
+        patterns:
+          - "*"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+      - "github_actions"
+    commit-message:
+      prefix: "ci"
+      include: "scope"
     groups:
-      actions-minor-patch:
-        update-types:
-          - "minor"
-          - "patch"
+      github-actions:
+        patterns:
+          - "*"

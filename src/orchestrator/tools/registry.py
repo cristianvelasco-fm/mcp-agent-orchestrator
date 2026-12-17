@@ -4,11 +4,13 @@ A tool is registered with its argument schema, access policy and executor.
 The registry produces the JSON Schema definitions sent to the model and
 validates every call before anything executes.
 """
+
 from __future__ import annotations
 
 import inspect
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Type
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -32,18 +34,19 @@ class InvalidToolArgs(Exception):
         super().__init__(f"invalid arguments for tool '{tool}': {errors}")
 
 
-Executor = Callable[[StrictArgs], Awaitable[dict]]
+# Executors take their own StrictArgs subclass; `Any` keeps registration ergonomic.
+Executor = Callable[[Any], Awaitable[dict[str, Any]]]
 
 
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
     description: str
-    args_model: Type[StrictArgs]
+    args_model: type[StrictArgs]
     access: ToolAccess
     executor: Executor
 
-    def json_schema(self) -> dict:
+    def json_schema(self) -> dict[str, Any]:
         """OpenAI/MCP-compatible function definition."""
         return {
             "name": self.name,
@@ -60,7 +63,7 @@ class ToolRegistry:
         self,
         name: str,
         description: str,
-        args_model: Type[StrictArgs],
+        args_model: type[StrictArgs],
         access: ToolAccess,
     ) -> Callable[[Executor], Executor]:
         def decorator(fn: Executor) -> Executor:
@@ -79,10 +82,10 @@ class ToolRegistry:
         except KeyError:
             raise ToolNotFound(name) from None
 
-    def definitions(self) -> list[dict]:
+    def definitions(self) -> list[dict[str, Any]]:
         return [t.json_schema() for t in self._tools.values()]
 
-    def validate(self, name: str, raw_args: dict) -> StrictArgs:
+    def validate(self, name: str, raw_args: dict[str, Any]) -> StrictArgs:
         spec = self.get(name)
         try:
             return spec.args_model.model_validate(raw_args)

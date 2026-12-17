@@ -4,6 +4,7 @@ Who asked, what the model wanted to do, what was validated, what executed,
 what it cost. In production this sinks to the observability stack; here it
 writes JSON lines so behavior is testable and greppable.
 """
+
 from __future__ import annotations
 
 import json
@@ -16,9 +17,9 @@ from typing import Any, TextIO
 @dataclass
 class AuditLog:
     sink: TextIO | None = None
-    records: list[dict] = field(default_factory=list)
+    records: list[dict[str, Any]] = field(default_factory=list)
 
-    def emit(self, event: str, **data: Any) -> dict:
+    def emit(self, event: str, **data: Any) -> dict[str, Any]:
         record = {
             "id": uuid.uuid4().hex,
             "ts": time.time(),
@@ -32,19 +33,23 @@ class AuditLog:
         return record
 
     # Convenience wrappers keep call sites honest about what they log.
-    def tool_requested(self, session: str, tool: str, raw_args: dict) -> dict:
+    def tool_requested(self, session: str, tool: str, raw_args: dict[str, Any]) -> dict[str, Any]:
         return self.emit("tool.requested", session=session, tool=tool, raw_args=raw_args)
 
-    def tool_rejected(self, session: str, tool: str, reason: str) -> dict:
+    def tool_rejected(self, session: str, tool: str, reason: str) -> dict[str, Any]:
         return self.emit("tool.rejected", session=session, tool=tool, reason=reason)
 
-    def tool_executed(self, session: str, tool: str, ms: float, ok: bool) -> dict:
+    def tool_executed(self, session: str, tool: str, ms: float, ok: bool) -> dict[str, Any]:
         return self.emit("tool.executed", session=session, tool=tool, duration_ms=ms, ok=ok)
 
-    def approval_used(self, session: str, tool: str, digest: str, approver: str) -> dict:
-        return self.emit("approval.used", session=session, tool=tool, digest=digest, approver=approver)
+    def approval_used(self, session: str, tool: str, digest: str, approver: str) -> dict[str, Any]:
+        return self.emit(
+            "approval.used", session=session, tool=tool, digest=digest, approver=approver
+        )
 
-    def model_call(self, session: str, model: str, in_tokens: int, out_tokens: int, ms: float) -> dict:
+    def model_call(
+        self, session: str, model: str, in_tokens: int, out_tokens: int, ms: float
+    ) -> dict[str, Any]:
         return self.emit(
             "model.call",
             session=session,

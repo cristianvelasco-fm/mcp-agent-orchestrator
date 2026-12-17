@@ -8,3 +8,7 @@ build/
 .pytest_cache/
 .coverage
 .env
+.mypy_cache/
+.ruff_cache/
+coverage.xml
+htmlcov/

@@ -8,23 +8,27 @@ The wire protocol (initialize / tools-list / tools-call over stdio or HTTP)
 is intentionally abstracted behind `MCPTransport`; production uses the
 reference SDK transport, tests use an in-memory fake.
 """
+
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from .tools.schemas import StrictArgs
 
 
 class MCPTransport(Protocol):
-    async def call_tool(self, name: str, arguments: dict) -> dict: ...
-    async def list_tools(self) -> list[dict]: ...
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]: ...
+    async def list_tools(self) -> list[dict[str, Any]]: ...
 
 
 class MCPError(Exception):
     pass
 
 
-def mcp_executor(transport: MCPTransport, remote_name: str):
+def mcp_executor(
+    transport: MCPTransport, remote_name: str
+) -> Callable[[StrictArgs], Awaitable[dict[str, Any]]]:
     """Wrap a remote MCP tool as a registry executor.
 
     Validation still happens locally against our Pydantic schema before this

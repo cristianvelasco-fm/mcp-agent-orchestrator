@@ -11,6 +11,7 @@ Design principles, in order:
    execution policy ("indirect prompt injection" is assumed, not hoped away).
 4. Every decision is auditable.
 """
+
 from __future__ import annotations
 
 import fnmatch
@@ -18,8 +19,9 @@ import hashlib
 import json
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any
 
 from .tools.registry import ToolRegistry, ToolSpec
 from .tools.schemas import StrictArgs, ToolAccess
@@ -29,7 +31,7 @@ class GuardrailViolation(Exception):
     pass
 
 
-def action_digest(tool: str, args: dict) -> str:
+def action_digest(tool: str, args: dict[str, Any]) -> str:
     """Stable fingerprint of an action: sha256 over canonical JSON."""
     canonical = json.dumps(
         {"tool": tool, "args": args}, sort_keys=True, separators=(",", ":"), default=str
@@ -42,7 +44,7 @@ class PendingAction:
     """The exact action a human is asked to approve."""
 
     tool: str
-    args: dict
+    args: dict[str, Any]
     digest: str
 
     @classmethod
@@ -50,7 +52,7 @@ class PendingAction:
         dumped = args.model_dump(mode="json")
         return cls(tool=tool, args=dumped, digest=action_digest(tool, dumped))
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {"tool": self.tool, "args": self.args, "digest": self.digest}
 
 
@@ -148,7 +150,7 @@ class Guardrails:
 
         pending = PendingAction.of(spec.name, args)
         approval = self._approvals.get(approval_token) if approval_token else None
-        if approval is None:
+        if approval_token is None or approval is None:
             raise ApprovalRequired(pending)
         if self._clock() >= approval.expires_at:
             del self._approvals[approval_token]
@@ -161,7 +163,7 @@ class Guardrails:
         return approval
 
     @staticmethod
-    def fence_context(chunks: list[dict]) -> str:
+    def fence_context(chunks: list[dict[str, Any]]) -> str:
         """Wrap retrieved chunks as inert data for the prompt.
 
         The system prompt states that fenced context is reference material and

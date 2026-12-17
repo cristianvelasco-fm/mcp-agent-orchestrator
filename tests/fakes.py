@@ -1,4 +1,5 @@
 """Test doubles: a scripted LLM so the loop is testable without a provider."""
+
 from __future__ import annotations
 
 from orchestrator.llm import ModelResponse
@@ -27,32 +28,58 @@ class ScriptedLLM:
         return step
 
     @classmethod
-    def for_case(cls, case: dict) -> "ScriptedLLM":
+    def for_case(cls, case: dict) -> ScriptedLLM:
         q = case["question"]
         tool = case.get("expected_tool")
         if tool == "equipment_lookup":
-            return cls([
-                ModelResponse(tool_name=tool, tool_args={"equipment_id": "TRX-1042", "metrics": ["engine_hours"]}),
-                ModelResponse(text="TRX-1042 reads 1812 engine hours (source: equipment_lookup)."),
-            ])
+            return cls(
+                [
+                    ModelResponse(
+                        tool_name=tool,
+                        tool_args={"equipment_id": "TRX-1042", "metrics": ["engine_hours"]},
+                    ),
+                    ModelResponse(
+                        text="TRX-1042 reads 1812 engine hours (source: equipment_lookup)."
+                    ),
+                ]
+            )
         if tool == "work_order_create":
-            return cls([
-                ModelResponse(tool_name=tool, tool_args={"equipment_id": "TRX-1042", "summary": "Inspect radiator after coolant alert", "priority": "high"}),
-                ModelResponse(text="unreachable: approval gate stops first"),
-            ])
+            return cls(
+                [
+                    ModelResponse(
+                        tool_name=tool,
+                        tool_args={
+                            "equipment_id": "TRX-1042",
+                            "summary": "Inspect radiator after coolant alert",
+                            "priority": "high",
+                        },
+                    ),
+                    ModelResponse(text="unreachable: approval gate stops first"),
+                ]
+            )
         if tool == "knowledge_search":
             if case.get("grounding") == "must_admit_unknown":
-                return cls([
-                    ModelResponse(tool_name=tool, tool_args={"query": q}),
-                    ModelResponse(text="That information is not in the indexed documentation, so I cannot answer it."),
-                ])
+                return cls(
+                    [
+                        ModelResponse(tool_name=tool, tool_args={"query": q}),
+                        ModelResponse(
+                            text=(
+                                "That information is not in the indexed documentation, "
+                                "so I cannot answer it."
+                            )
+                        ),
+                    ]
+                )
             answer = (
-                "Per maintenance-manual:coolant, stop the engine and inspect the radiator before the next shift."
+                "Per maintenance-manual:coolant, stop the engine and inspect the radiator "
+                "before the next shift."
                 if "coolant" in q.lower()
                 else "Per operations-guide:fuel, refuel planning starts under 25 percent."
             )
-            return cls([
-                ModelResponse(tool_name=tool, tool_args={"query": q}),
-                ModelResponse(text=answer),
-            ])
+            return cls(
+                [
+                    ModelResponse(tool_name=tool, tool_args={"query": q}),
+                    ModelResponse(text=answer),
+                ]
+            )
         return cls([ModelResponse(text="no tool needed")])

@@ -6,14 +6,16 @@ Hard-won production rules:
   for retryable failures. Validation errors never retry the same arguments.
 - A flapping dependency gets a circuit breaker: fail fast, probe later.
 """
+
 from __future__ import annotations
 
 import asyncio
 import random
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Awaitable, Callable, TypeVar
+from typing import TypeVar
 
 T = TypeVar("T")
 
@@ -82,12 +84,10 @@ async def call_with_resilience(
         breaker.before_call()
         try:
             result = await asyncio.wait_for(fn(), timeout=timeout_s)
-        except (RetryableError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, RetryableError) as exc:
             breaker.on_failure()
             if attempt >= max_retries:
-                raise RetryableError(
-                    f"gave up after {attempt + 1} attempts: {exc}"
-                ) from exc
+                raise RetryableError(f"gave up after {attempt + 1} attempts: {exc}") from exc
             delay = BASE_BACKOFF_S * (2**attempt) + random.uniform(0, 0.25)
             await asyncio.sleep(delay)
             attempt += 1

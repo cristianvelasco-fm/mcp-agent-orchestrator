@@ -4,7 +4,10 @@ These executors stand in for the real integrations (machinery telemetry API,
 vector index, work-order system) so the repository runs end to end with no
 credentials and no real data.
 """
+
 from __future__ import annotations
+
+from typing import Any
 
 from .registry import ToolRegistry
 from .schemas import (
@@ -23,16 +26,21 @@ _DOCS = [
     {
         "id": "maint-014",
         "source": "maintenance-manual:coolant",
-        "text": "Coolant temperature alerts above threshold require stopping the engine and inspecting the radiator before the next shift.",
+        "text": (
+            "Coolant temperature alerts above threshold require stopping the engine "
+            "and inspecting the radiator before the next shift."
+        ),
     },
     {
         "id": "ops-007",
         "source": "operations-guide:fuel",
-        "text": "Refuel planning should start when fuel level drops under 25 percent for field units.",
+        "text": (
+            "Refuel planning should start when fuel level drops under 25 percent for field units."
+        ),
     },
 ]
 
-_WORK_ORDERS: dict[str, dict] = {}
+_WORK_ORDERS: dict[str, dict[str, Any]] = {}
 
 
 def register_example_tools(registry: ToolRegistry) -> ToolRegistry:
@@ -42,7 +50,7 @@ def register_example_tools(registry: ToolRegistry) -> ToolRegistry:
         EquipmentLookupArgs,
         ToolAccess.READ,
     )
-    async def equipment_lookup(args: EquipmentLookupArgs) -> dict:
+    async def equipment_lookup(args: EquipmentLookupArgs) -> dict[str, Any]:
         record = _TELEMETRY.get(args.equipment_id)
         if record is None:
             return {"found": False, "equipment_id": args.equipment_id}
@@ -58,11 +66,9 @@ def register_example_tools(registry: ToolRegistry) -> ToolRegistry:
         KnowledgeSearchArgs,
         ToolAccess.READ,
     )
-    async def knowledge_search(args: KnowledgeSearchArgs) -> dict:
+    async def knowledge_search(args: KnowledgeSearchArgs) -> dict[str, Any]:
         terms = args.query.lower().split()
-        scored = [
-            (sum(t in d["text"].lower() for t in terms), d) for d in _DOCS
-        ]
+        scored = [(sum(t in d["text"].lower() for t in terms), d) for d in _DOCS]
         hits = [d for s, d in sorted(scored, key=lambda x: -x[0]) if s > 0]
         return {"chunks": hits[: args.top_k]}
 
@@ -72,7 +78,7 @@ def register_example_tools(registry: ToolRegistry) -> ToolRegistry:
         WorkOrderCreateArgs,
         ToolAccess.WRITE,
     )
-    async def work_order_create(args: WorkOrderCreateArgs) -> dict:
+    async def work_order_create(args: WorkOrderCreateArgs) -> dict[str, Any]:
         key = args.idempotency_key or f"{args.equipment_id}:{args.summary[:40]}"
         if key in _WORK_ORDERS:  # retry-safe: same key, same order, no duplicate
             return {"created": False, "duplicate": True, **_WORK_ORDERS[key]}

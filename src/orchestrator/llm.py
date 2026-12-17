@@ -9,11 +9,12 @@ without network access. Provider adapters implement `LLMClient` and translate
 the provider-neutral message shape (assistant `tool_calls` plus tool messages
 keyed by `tool_call_id`); no adapter ships in this repo yet.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class Task(str, Enum):
@@ -35,7 +36,7 @@ class ModelConfig:
 class ModelResponse:
     text: str | None = None
     tool_name: str | None = None
-    tool_args: dict | None = None
+    tool_args: dict[str, Any] | None = None
     tool_call_id: str | None = None  # provider's id, when it supplies one
     input_tokens: int = 0
     output_tokens: int = 0
@@ -52,8 +53,8 @@ class LLMClient(Protocol):
         self,
         model: str,
         system: str,
-        messages: list[dict],
-        tools: list[dict],
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
         temperature: float,
     ) -> ModelResponse: ...
 

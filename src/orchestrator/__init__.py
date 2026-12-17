@@ -2,8 +2,8 @@ from .audit import AuditLog
 from .guardrails import Guardrails, PendingAction, RateLimiter, SessionPolicy, action_digest
 from .llm import LLMClient, ModelConfig, ModelResponse
 from .orchestrator import AgentResult, Orchestrator
-from .tools.registry import ToolRegistry
 from .tools.examples import register_example_tools
+from .tools.registry import ToolRegistry
 
 __all__ = [
     "AgentResult",

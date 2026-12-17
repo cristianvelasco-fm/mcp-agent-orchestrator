@@ -4,13 +4,14 @@ Every tool exposed to the model is declared here as a strict Pydantic model.
 The model can only produce arguments that validate against these schemas;
 anything else is rejected before execution and sent back for correction.
 """
+
 from __future__ import annotations
 
 from datetime import date
 from enum import Enum
-from typing import Literal, Optional
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 
 class ToolAccess(str, Enum):
@@ -25,6 +26,9 @@ class ToolAccess(str, Enum):
     WRITE = "write"
 
 
+Metric = Literal["engine_hours", "fuel_level", "location", "alerts"]
+
+
 class StrictArgs(BaseModel):
     """Base class for tool arguments: unknown fields are an error."""
 
@@ -37,11 +41,15 @@ class DateRange(StrictArgs):
 
     @field_validator("end")
     @classmethod
-    def end_after_start(cls, v: date, info):
+    def end_after_start(cls, v: date, info: ValidationInfo) -> date:
         start = info.data.get("start")
         if start and v < start:
             raise ValueError("end must be on or after start")
         return v
+
+
+def _default_metrics() -> list[Metric]:
+    return ["engine_hours", "alerts"]
 
 
 class EquipmentLookupArgs(StrictArgs):
@@ -52,9 +60,9 @@ class EquipmentLookupArgs(StrictArgs):
     """
 
     equipment_id: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9\-_]+$")
-    date_range: Optional[DateRange] = None
-    metrics: list[Literal["engine_hours", "fuel_level", "location", "alerts"]] = Field(
-        default_factory=lambda: ["engine_hours", "alerts"],
+    date_range: DateRange | None = None
+    metrics: list[Metric] = Field(
+        default_factory=_default_metrics,
         max_length=4,
     )
 
@@ -72,7 +80,7 @@ class KnowledgeSearchArgs(StrictArgs):
 
     @field_validator("filters")
     @classmethod
-    def bounded_filters(cls, v: dict[str, str]):
+    def bounded_filters(cls, v: dict[str, str]) -> dict[str, str]:
         if len(v) > 5:
             raise ValueError("at most 5 metadata filters")
         return v
@@ -87,4 +95,4 @@ class WorkOrderCreateArgs(StrictArgs):
     # Idempotency: retries of the same logical request must not duplicate
     # the side effect. When absent, the orchestrator derives the key from the
     # approved action's digest.
-    idempotency_key: Optional[str] = Field(default=None, max_length=64)
+    idempotency_key: str | None = Field(default=None, max_length=64)

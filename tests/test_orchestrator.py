@@ -1,21 +1,27 @@
 import inspect
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import pytest
-
 from fakes import ScriptedLLM
+
 from orchestrator import (
-    AuditLog, Guardrails, Orchestrator, PendingAction, SessionPolicy, ToolRegistry,
-    action_digest, register_example_tools,
+    AuditLog,
+    Guardrails,
+    Orchestrator,
+    PendingAction,
+    SessionPolicy,
+    ToolRegistry,
+    action_digest,
+    register_example_tools,
 )
 from orchestrator.guardrails import ApprovalRequired, GuardrailViolation
 from orchestrator.llm import ModelResponse
+from orchestrator.resilience import (
+    CircuitBreaker,
+    CircuitOpen,
+    RetryableError,
+    call_with_resilience,
+)
 from orchestrator.tools.schemas import StrictArgs, ToolAccess
-from orchestrator.resilience import CircuitBreaker, CircuitOpen, RetryableError, call_with_resilience
 
 
 class FakeClock:
@@ -29,7 +35,9 @@ class FakeClock:
 def make_agent(llm, clock=None):
     registry = register_example_tools(ToolRegistry())
     policy = SessionPolicy("tester", "tenant-1")
-    guardrails = Guardrails(registry, policy, clock=clock) if clock else Guardrails(registry, policy)
+    guardrails = (
+        Guardrails(registry, policy, clock=clock) if clock else Guardrails(registry, policy)
+    )
     return Orchestrator(llm=llm, registry=registry, guardrails=guardrails, audit=AuditLog())
 
 
@@ -44,10 +52,12 @@ async def pending_for(agent, session, args):
 
 @pytest.mark.asyncio
 async def test_read_tool_executes_and_answers():
-    llm = ScriptedLLM([
-        ModelResponse(tool_name="equipment_lookup", tool_args={"equipment_id": "TRX-1042"}),
-        ModelResponse(text="1812 hours"),
-    ])
+    llm = ScriptedLLM(
+        [
+            ModelResponse(tool_name="equipment_lookup", tool_args={"equipment_id": "TRX-1042"}),
+            ModelResponse(text="1812 hours"),
+        ]
+    )
     result = await make_agent(llm).run("s1", "hours for TRX-1042?")
     assert result.answer == "1812 hours"
     assert llm.last_tool_result["found"] is True
@@ -55,10 +65,14 @@ async def test_read_tool_executes_and_answers():
 
 @pytest.mark.asyncio
 async def test_invalid_args_never_execute_and_model_gets_errors():
-    llm = ScriptedLLM([
-        ModelResponse(tool_name="equipment_lookup", tool_args={"equipment_id": "x", "bogus": 1}),
-        ModelResponse(text="corrected"),
-    ])
+    llm = ScriptedLLM(
+        [
+            ModelResponse(
+                tool_name="equipment_lookup", tool_args={"equipment_id": "x", "bogus": 1}
+            ),
+            ModelResponse(text="corrected"),
+        ]
+    )
     agent = make_agent(llm)
     result = await agent.run("s2", "lookup")
     assert result.answer == "corrected"
@@ -68,10 +82,18 @@ async def test_invalid_args_never_execute_and_model_gets_errors():
 
 @pytest.mark.asyncio
 async def test_write_tool_stops_at_approval_gate():
-    llm = ScriptedLLM([
-        ModelResponse(tool_name="work_order_create",
-                      tool_args={"equipment_id": "TRX-1042", "summary": "Inspect radiator now", "priority": "high"}),
-    ])
+    llm = ScriptedLLM(
+        [
+            ModelResponse(
+                tool_name="work_order_create",
+                tool_args={
+                    "equipment_id": "TRX-1042",
+                    "summary": "Inspect radiator now",
+                    "priority": "high",
+                },
+            ),
+        ]
+    )
     result = await make_agent(llm).run("s3", "open a work order")
     assert result.pending_approval is not None
     assert result.pending_approval["tool"] == "work_order_create"
@@ -81,7 +103,8 @@ async def test_write_tool_stops_at_approval_gate():
 async def test_pending_action_carries_tool_args_and_digest():
     agent = make_agent(None)
     pending = await pending_for(
-        agent, "s4a",
+        agent,
+        "s4a",
         {"equipment_id": "TRX-3001", "summary": "Check hydraulic hoses", "priority": "high"},
     )
     assert pending["tool"] == "work_order_create"
@@ -93,7 +116,8 @@ async def test_pending_action_carries_tool_args_and_digest():
 async def test_approved_action_executes_without_the_model():
     agent = make_agent(None)
     pending = await pending_for(
-        agent, "s4b",
+        agent,
+        "s4b",
         {"equipment_id": "TRX-3002", "summary": "Replace air filter", "priority": "low"},
     )
     token = agent.guardrails.approve(PendingAction(**pending), approver_id="supervisor-7")
@@ -110,7 +134,8 @@ async def test_approved_action_executes_without_the_model():
 async def test_approval_token_is_one_shot():
     agent = make_agent(None)
     pending = await pending_for(
-        agent, "s4c",
+        agent,
+        "s4c",
         {"equipment_id": "TRX-3003", "summary": "Grease swing bearing", "priority": "low"},
     )
     token = agent.guardrails.approve(PendingAction(**pending), "supervisor-7")
@@ -123,7 +148,8 @@ async def test_approval_token_is_one_shot():
 async def test_tampered_pending_action_is_rejected_and_not_executed():
     agent = make_agent(None)
     pending = await pending_for(
-        agent, "s4d",
+        agent,
+        "s4d",
         {"equipment_id": "TRX-3004", "summary": "Inspect track tension", "priority": "low"},
     )
     token = agent.guardrails.approve(PendingAction(**pending), "supervisor-7")
@@ -140,11 +166,13 @@ async def test_tampered_pending_action_is_rejected_and_not_executed():
 async def test_token_for_action_a_cannot_execute_action_b():
     agent = make_agent(None)
     a = await pending_for(
-        agent, "s4e",
+        agent,
+        "s4e",
         {"equipment_id": "TRX-3005", "summary": "Inspect boom cylinder", "priority": "low"},
     )
     b = await pending_for(
-        agent, "s4e",
+        agent,
+        "s4e",
         {"equipment_id": "TRX-3006", "summary": "Inspect stick cylinder", "priority": "high"},
     )
     token_a = agent.guardrails.approve(PendingAction(**a), "supervisor-7")
@@ -160,7 +188,8 @@ async def test_expired_approval_is_rejected():
     clock = FakeClock()
     agent = make_agent(None, clock=clock)
     pending = await pending_for(
-        agent, "s4f",
+        agent,
+        "s4f",
         {"equipment_id": "TRX-3007", "summary": "Check swing motor", "priority": "low"},
     )
     token = agent.guardrails.approve(PendingAction(**pending), "supervisor-7", ttl_seconds=60)
@@ -174,7 +203,8 @@ async def test_expired_approval_is_rejected():
 async def test_repeated_approval_of_same_action_is_idempotent():
     agent = make_agent(None)
     pending = await pending_for(
-        agent, "s4g",
+        agent,
+        "s4g",
         {"equipment_id": "TRX-3008", "summary": "Inspect final drive", "priority": "low"},
     )
     first = await agent.execute_approved(
@@ -192,7 +222,8 @@ async def test_repeated_approval_of_same_action_is_idempotent():
 async def test_execute_approved_audits_allowlist_violation():
     agent = make_agent(None)
     pending = await pending_for(
-        agent, "s4i",
+        agent,
+        "s4i",
         {"equipment_id": "TRX-3010", "summary": "Inspect fan belt", "priority": "low"},
     )
     token = agent.guardrails.approve(PendingAction(**pending), "supervisor-7")
@@ -233,10 +264,12 @@ async def test_retries_are_bounded_then_circuit_opens():
 
 @pytest.mark.asyncio
 async def test_unknown_tool_does_not_crash_the_loop():
-    llm = ScriptedLLM([
-        ModelResponse(tool_name="does_not_exist", tool_args={}),
-        ModelResponse(text="recovered"),
-    ])
+    llm = ScriptedLLM(
+        [
+            ModelResponse(tool_name="does_not_exist", tool_args={}),
+            ModelResponse(text="recovered"),
+        ]
+    )
     agent = make_agent(llm)
     result = await agent.run("s5", "call something odd")
     assert result.answer == "recovered"
@@ -259,13 +292,17 @@ async def test_non_retryable_executor_failure_is_not_retried():
         calls["n"] += 1
         raise ValueError("bad payload")
 
-    llm = ScriptedLLM([
-        ModelResponse(tool_name="ping", tool_args={}),
-        ModelResponse(text="could not verify"),
-    ])
+    llm = ScriptedLLM(
+        [
+            ModelResponse(tool_name="ping", tool_args={}),
+            ModelResponse(text="could not verify"),
+        ]
+    )
     agent = Orchestrator(
-        llm=llm, registry=registry,
-        guardrails=Guardrails(registry, SessionPolicy("tester", "tenant-1")), audit=AuditLog(),
+        llm=llm,
+        registry=registry,
+        guardrails=Guardrails(registry, SessionPolicy("tester", "tenant-1")),
+        audit=AuditLog(),
     )
     result = await agent.run("s6", "ping it")
     assert result.answer == "could not verify"
@@ -276,10 +313,12 @@ async def test_non_retryable_executor_failure_is_not_retried():
 
 @pytest.mark.asyncio
 async def test_assistant_tool_call_precedes_tool_message_with_same_id():
-    llm = ScriptedLLM([
-        ModelResponse(tool_name="equipment_lookup", tool_args={"equipment_id": "TRX-1042"}),
-        ModelResponse(text="1812 hours"),
-    ])
+    llm = ScriptedLLM(
+        [
+            ModelResponse(tool_name="equipment_lookup", tool_args={"equipment_id": "TRX-1042"}),
+            ModelResponse(text="1812 hours"),
+        ]
+    )
     await make_agent(llm).run("s7", "hours?")
     second_call = llm.seen_messages[1]
     i = next(k for k, m in enumerate(second_call) if m["role"] == "assistant")
@@ -291,13 +330,23 @@ async def test_assistant_tool_call_precedes_tool_message_with_same_id():
 
 @pytest.mark.asyncio
 async def test_provider_tool_call_id_is_preserved():
-    llm = ScriptedLLM([
-        ModelResponse(tool_name="equipment_lookup", tool_args={"equipment_id": "TRX-1042"}, tool_call_id="call_abc"),
-        ModelResponse(text="ok"),
-    ])
+    llm = ScriptedLLM(
+        [
+            ModelResponse(
+                tool_name="equipment_lookup",
+                tool_args={"equipment_id": "TRX-1042"},
+                tool_call_id="call_abc",
+            ),
+            ModelResponse(text="ok"),
+        ]
+    )
     await make_agent(llm).run("s8", "hours?")
     msgs = llm.seen_messages[1]
-    assert any(m.get("tool_calls", [{}])[0].get("id") == "call_abc" for m in msgs if m["role"] == "assistant")
+    assert any(
+        m.get("tool_calls", [{}])[0].get("id") == "call_abc"
+        for m in msgs
+        if m["role"] == "assistant"
+    )
     assert any(m.get("tool_call_id") == "call_abc" for m in msgs if m["role"] == "tool")
 
 

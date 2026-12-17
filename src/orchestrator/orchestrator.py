@@ -5,11 +5,14 @@ In production the properties that matter are controllability, debuggability
 and testability: every transition is visible, every failure mode is typed,
 and the whole loop is a few hundred lines you can read in one sitting.
 """
+
 from __future__ import annotations
 
 import time
 import uuid
 from dataclasses import dataclass, field
+from functools import partial
+from typing import Any
 
 from .audit import AuditLog
 from .guardrails import ApprovalRequired, Guardrails, GuardrailViolation, PendingAction
@@ -24,7 +27,7 @@ MAX_STEPS = 6  # hard ceiling on tool hops per user turn
 class AgentResult:
     answer: str
     steps: int
-    pending_approval: dict | None = None  # set when a WRITE tool awaits a human
+    pending_approval: dict[str, Any] | None = None  # set when a WRITE tool awaits a human
 
 
 @dataclass
@@ -41,7 +44,9 @@ class Orchestrator:
             self.breakers[tool] = CircuitBreaker(name=tool)
         return self.breakers[tool]
 
-    async def execute_approved(self, session_id: str, pending: dict, approval_token: str) -> dict:
+    async def execute_approved(
+        self, session_id: str, pending: dict[str, Any], approval_token: str
+    ) -> dict[str, Any]:
         """Execute exactly the action a human approved, with no model call.
 
         The pending dict is re-validated and re-digested, so neither the tool
@@ -66,7 +71,8 @@ class Orchestrator:
 
         # The orchestrator, not the model, supplies the idempotency key so
         # re-approving the same action cannot create a duplicate.
-        if "idempotency_key" in type(args).model_fields and args.idempotency_key is None:
+        has_key_field = "idempotency_key" in type(args).model_fields
+        if has_key_field and getattr(args, "idempotency_key", None) is None:
             args = args.model_copy(update={"idempotency_key": recomputed.digest[:32]})
 
         if approval is not None:
@@ -75,10 +81,12 @@ class Orchestrator:
         t0 = time.monotonic()
         try:
             result = await call_with_resilience(
-                lambda: spec.executor(args), self._breaker(tool_name)
+                partial(spec.executor, args), self._breaker(tool_name)
             )
         except Exception:
-            self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t0) * 1000, ok=False)
+            self.audit.tool_executed(
+                session_id, tool_name, (time.monotonic() - t0) * 1000, ok=False
+            )
             raise
         self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t0) * 1000, ok=True)
         return result
@@ -87,7 +95,7 @@ class Orchestrator:
         self,
         session_id: str,
         user_message: str,
-        history: list[dict] | None = None,
+        history: list[dict[str, Any]] | None = None,
     ) -> AgentResult:
         messages = list(history or [])
         messages.append({"role": "user", "content": user_message})
@@ -103,24 +111,30 @@ class Orchestrator:
                 temperature=self.config.temperature,
             )
             self.audit.model_call(
-                session_id, model, response.input_tokens, response.output_tokens,
+                session_id,
+                model,
+                response.input_tokens,
+                response.output_tokens,
                 (time.monotonic() - t0) * 1000,
             )
 
-            if not response.wants_tool:
+            tool_name = response.tool_name
+            if tool_name is None:
                 return AgentResult(answer=response.text or "", steps=step)
 
-            tool_name, raw_args = response.tool_name, response.tool_args or {}
+            raw_args = response.tool_args or {}
             self.audit.tool_requested(session_id, tool_name, raw_args)
 
             # Provider-neutral protocol: the assistant turn that requested the
             # tool precedes every tool message, linked by call id.
             call_id = response.tool_call_id or f"call_{uuid.uuid4().hex[:12]}"
-            messages.append({
-                "role": "assistant",
-                "content": response.text,
-                "tool_calls": [{"id": call_id, "name": tool_name, "arguments": raw_args}],
-            })
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": response.text,
+                    "tool_calls": [{"id": call_id, "name": tool_name, "arguments": raw_args}],
+                }
+            )
 
             # 1) Validate arguments. Invalid args never execute and never
             #    blind-retry: the model gets the errors and must correct.
@@ -129,14 +143,23 @@ class Orchestrator:
             except ToolNotFound:
                 self.audit.tool_rejected(session_id, tool_name, "unknown_tool")
                 available = ", ".join(d["name"] for d in self.registry.definitions())
-                messages.append(_tool_error(
-                    tool_name, call_id,
-                    f"Tool '{tool_name}' does not exist. Available tools: {available}.",
-                ))
+                messages.append(
+                    _tool_error(
+                        tool_name,
+                        call_id,
+                        f"Tool '{tool_name}' does not exist. Available tools: {available}.",
+                    )
+                )
                 continue
             except InvalidToolArgs as e:
                 self.audit.tool_rejected(session_id, tool_name, f"invalid_args: {e.errors}")
-                messages.append(_tool_error(tool_name, call_id, f"Invalid arguments: {e.errors}. Correct them and try once more."))
+                messages.append(
+                    _tool_error(
+                        tool_name,
+                        call_id,
+                        f"Invalid arguments: {e.errors}. Correct them and try once more.",
+                    )
+                )
                 continue
 
             spec = self.registry.get(tool_name)
@@ -165,29 +188,41 @@ class Orchestrator:
             t1 = time.monotonic()
             try:
                 result = await call_with_resilience(
-                    lambda: spec.executor(args), self._breaker(tool_name)
+                    partial(spec.executor, args), self._breaker(tool_name)
                 )
             except (RetryableError, CircuitOpen) as e:
-                self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t1) * 1000, ok=False)
-                messages.append(_tool_error(
-                    tool_name, call_id,
-                    f"The tool failed ({e}). Answer with what you already have, "
-                    "state explicitly what could not be verified, and do not retry.",
-                ))
+                self.audit.tool_executed(
+                    session_id, tool_name, (time.monotonic() - t1) * 1000, ok=False
+                )
+                messages.append(
+                    _tool_error(
+                        tool_name,
+                        call_id,
+                        f"The tool failed ({e}). Answer with what you already have, "
+                        "state explicitly what could not be verified, and do not retry.",
+                    )
+                )
                 continue
             except Exception as e:
                 # Non-retryable executor failure: never re-run the same call.
-                self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t1) * 1000, ok=False)
-                messages.append(_tool_error(
-                    tool_name, call_id,
-                    f"The tool failed with a non-retryable error ({type(e).__name__}). "
-                    "Do not call it again with the same arguments; answer with what you "
-                    "have and state what could not be verified.",
-                ))
+                self.audit.tool_executed(
+                    session_id, tool_name, (time.monotonic() - t1) * 1000, ok=False
+                )
+                messages.append(
+                    _tool_error(
+                        tool_name,
+                        call_id,
+                        f"The tool failed with a non-retryable error ({type(e).__name__}). "
+                        "Do not call it again with the same arguments; answer with what you "
+                        "have and state what could not be verified.",
+                    )
+                )
                 continue
 
             self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t1) * 1000, ok=True)
-            messages.append({"role": "tool", "tool_call_id": call_id, "name": tool_name, "content": result})
+            messages.append(
+                {"role": "tool", "tool_call_id": call_id, "name": tool_name, "content": result}
+            )
 
         return AgentResult(
             answer=(
@@ -198,5 +233,5 @@ class Orchestrator:
         )
 
 
-def _tool_error(tool: str, call_id: str, message: str) -> dict:
+def _tool_error(tool: str, call_id: str, message: str) -> dict[str, Any]:
     return {"role": "tool", "tool_call_id": call_id, "name": tool, "content": {"error": message}}

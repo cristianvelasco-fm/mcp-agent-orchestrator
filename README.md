@@ -57,8 +57,9 @@ flowchart LR
     style BYO stroke-dasharray: 5 5
 ```
 
-`LLMClient` is a protocol: the repository ships no provider adapter, and tests and
-evals drive the loop with a scripted model double. The model config carries separate
+`LLMClient` is a protocol. The only adapter that ships is for OpenAI, as an optional
+extra (see [Using a real model](#using-a-real-model)); tests and CI evals drive the
+loop with a scripted model double. The model config carries separate
 reasoning and routing model names, but the loop currently uses only the reasoning one.
 
 ## Safety model
@@ -114,6 +115,7 @@ Architecture decision records live in [`docs/adr/`](docs/adr/README.md):
 - [ADR-0001](docs/adr/0001-explicit-agent-loop-over-framework.md): a small explicit state machine instead of an agent framework; MCP is only the tool transport.
 - [ADR-0002](docs/adr/0002-action-bound-human-approval.md): human approval is bound to a digest of the exact action and executed without the model.
 - [ADR-0003](docs/adr/0003-typed-failures-and-provider-neutral-messages.md): failures are typed and fed back to the model; messages are provider-neutral.
+- [ADR-0004](docs/adr/0004-provider-adapters-optional-extras-no-retries.md): provider adapters are optional extras and leave retries to the orchestrator.
 
 ## Evals as a release gate
 
@@ -121,22 +123,24 @@ Architecture decision records live in [`docs/adr/`](docs/adr/README.md):
 grounded answers. `evals/run_evals.py` scores tool accuracy, grounding (including
 "must admit unknown" cases, the hallucination guard) and safety (approval gates),
 and fails the build under threshold. CI runs both unit tests and evals on every
-push. Today the gate runs against a scripted model double, so it verifies the
+push. The CI gate runs against a scripted model double, so it verifies the
 harness and policy (tool routing, approval gate, grounding checks), not a live
-model's quality; live-model evals are on the roadmap.
+model's quality. To measure a real model, run the same dataset with `--live`
+(see [Using a real model](#using-a-real-model)); live runs also report latency,
+tokens, cost and citation rate.
 
 ## Known limitations
 
-- No provider adapter ships yet; `LLMClient` is a protocol you implement.
+- Only an OpenAI adapter ships (optional extra); other providers implement the `LLMClient` protocol.
 - One tool call per model turn.
 - The approval store is in-memory, so it is single-process.
-- Evals in CI run against a scripted model double, not a live model.
+- CI runs the scripted model double; live evals are manual (cost and credentials).
 - The MCP adapter has no concrete transport yet.
 - `tenant_id` is carried through the session but not enforced.
 
 ## Roadmap
 
-- Live-model evals and a retrieval (RAG) pipeline with grounding, citation and cost metrics.
+- A retrieval (RAG) pipeline with grounding, citation and cost metrics.
 - A real MCP transport (official SDK, stdio) with schemas imported from `tools/list`.
 - An MCP server for microcontroller hardware (ESP32/Arduino) where actuators are WRITE tools behind the human approval gate.
 
@@ -147,6 +151,56 @@ pip install -e ".[dev]"
 pytest -q                 # unit tests
 python evals/run_evals.py # regression evals
 ```
+
+## Using a real model
+
+The OpenAI adapter is an optional extra; the core package does not import the SDK.
+
+```bash
+pip install "mcp-agent-orchestrator[openai]"
+export OPENAI_API_KEY=...
+```
+
+```python
+import asyncio
+
+from orchestrator import (
+    AuditLog,
+    Guardrails,
+    ModelConfig,
+    Orchestrator,
+    SessionPolicy,
+    ToolRegistry,
+    register_example_tools,
+)
+from orchestrator.providers.openai import OpenAIClient
+
+
+async def main() -> None:
+    registry = register_example_tools(ToolRegistry())
+    agent = Orchestrator(
+        llm=OpenAIClient(),  # reads OPENAI_API_KEY
+        registry=registry,
+        guardrails=Guardrails(registry, SessionPolicy("demo-user", "tenant-demo")),
+        audit=AuditLog(),
+        config=ModelConfig(reasoning_model="gpt-4o-mini"),
+    )
+    result = await agent.run("s1", "What is the engine hours reading for TRX-1042?")
+    print(result.answer)
+
+
+asyncio.run(main())
+```
+
+The adapter disables the SDK's own retries so they do not compound with the
+orchestrator's. Run the evals against a live model (prices in USD per 1M tokens;
+cost is `null` without them):
+
+```bash
+python evals/run_evals.py --live --model gpt-4o-mini --price-in X --price-out Y
+```
+
+Details and flags: [`evals/README.md`](evals/README.md).
 
 ## Development
 
@@ -170,12 +224,14 @@ src/orchestrator/
   resilience.py     # timeout, bounded retries, circuit breaker
   audit.py          # structured audit log
   mcp_client.py     # MCP transport adapter (remote tools as executors)
+  providers/
+    openai.py       # optional OpenAI adapter for LLMClient (extra: openai)
   tools/
     schemas.py      # strict Pydantic schemas per tool
     registry.py     # registration + validation
     examples.py     # synthetic executors (no credentials, no real data)
 docs/adr/           # architecture decision records
-evals/              # golden dataset + release-gate runner
+evals/              # golden dataset + runner (README.md: modes and report)
 examples/           # runnable approval-flow walkthrough
 demo/               # VHS tape + Dockerfile that record docs/demo.gif
 tests/              # unit tests incl. scripted LLM double

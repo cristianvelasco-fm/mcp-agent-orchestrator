@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Optional OpenAI adapter (`orchestrator.providers.openai.OpenAIClient`), installed
+  with the `openai` extra. The SDK is imported lazily and the core package never
+  imports it. Malformed tool-argument JSON is mapped to arguments that strict
+  schemas reject, so the normal correction path runs.
+- Live eval mode (`python evals/run_evals.py --live`) that runs the golden dataset
+  against a real model, with `--model`, `--price-in`, `--price-out`, `--repeat`
+  and `--out`. It reports latency (p50, p95, mean), token counts and cost, and
+  writes a JSON report to `evals/reports/`. Cost is `null` unless prices are given.
+- `citation_rate` eval metric (reported, not gated).
+- `evals/README.md` describing metrics, modes and the report.
+- ADR-0004: provider adapters are optional extras and do not retry.
+
+### Changed
+
+- The evals runner wraps the model client in a shared recording wrapper used by
+  both the scripted and live modes.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

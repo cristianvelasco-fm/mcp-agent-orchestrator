@@ -40,7 +40,7 @@ flowchart LR
     RES --> T1[READ: equipment_lookup]
     RES --> T2[READ: knowledge_search]
     RES --> T3[WRITE: work_order_create\nrequires human approval]
-    RES -.-> MCP[MCP adapter\nremote tools as executors]
+    RES --> MCP[MCP client\nremote tools as executors]
     T1 & T2 & T3 --> AUD[(Audit log)]
     ORCH --> AUD
     subgraph BYO[Integration points - bring your own]
@@ -107,7 +107,9 @@ jitter (only for retryable failures), and a per-tool circuit breaker that fails
 fast while a dependency is flapping and probes again after a cooldown. Write
 operations are idempotent by key, and the key is derived from the approved
 action's digest, so a retry or a re-approval of the same action cannot duplicate
-the side effect. Each of these rules exists because skipping it eventually causes
+the side effect. A write whose tool does not take an idempotency key is never
+retried: a timeout does not prove it did not happen, so the outcome is reported
+as unknown. Each of these rules exists because skipping it eventually causes
 an incident.
 
 ## Design decisions
@@ -118,6 +120,7 @@ Architecture decision records live in [`docs/adr/`](docs/adr/README.md):
 - [ADR-0002](docs/adr/0002-action-bound-human-approval.md): human approval is bound to a digest of the exact action and executed without the model.
 - [ADR-0003](docs/adr/0003-typed-failures-and-provider-neutral-messages.md): failures are typed and fed back to the model; messages are provider-neutral.
 - [ADR-0004](docs/adr/0004-provider-adapters-optional-extras-no-retries.md): provider adapters are optional extras and leave retries to the orchestrator.
+- [ADR-0005](docs/adr/0005-remote-tools-untrusted-by-default.md): remote MCP tools are WRITE unless the host says otherwise, validated against their schema, never retried unless idempotent.
 
 ## Evals as a release gate
 
@@ -137,19 +140,45 @@ tokens, cost and citation rate.
 - One tool call per model turn.
 - The approval store is in-memory, so it is single-process.
 - CI runs the scripted model double; live evals are manual (cost and credentials).
-- The MCP adapter has no concrete transport yet.
+- MCP tools are imported over stdio only; Streamable HTTP is not implemented yet.
 - `tenant_id` is carried through the session but not enforced.
 
 ## Roadmap
 
 - A retrieval (RAG) pipeline with grounding, citation and cost metrics.
-- A real MCP transport (official SDK, stdio) with schemas imported from `tools/list`.
+- Streamable HTTP transport and several tool calls per model turn.
 - An MCP server for microcontroller hardware (ESP32/Arduino) where actuators are WRITE tools behind the human approval gate.
+
+## Remote tools over MCP
+
+Tools from an MCP server are imported into the registry and run through the same
+validation, approval and resilience layers as local ones. The SDK is an optional
+extra (`pip install "mcp-agent-orchestrator[mcp]"`).
+
+```python
+from orchestrator.mcp_client import StdioMCPTransport, import_mcp_tools
+
+async with StdioMCPTransport("python", ["examples/mcp_server/server.py"]) as transport:
+    names = await import_mcp_tools(
+        registry,
+        transport,
+        prefix="fleet",
+        read_only={"equipment_status"},  # everything else needs human approval
+        audit=audit,
+    )
+    result = await agent.run("s1", "How is TRX-1042 doing?")
+```
+
+Remote tools are WRITE unless you list them in `read_only`; the server's own
+annotations are recorded but never trusted
+([ADR-0005](docs/adr/0005-remote-tools-untrusted-by-default.md)). Run
+`python examples/mcp_walkthrough.py` to see a real server, the approval gate and an
+injection attempt end to end.
 
 ## Quickstart
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev,mcp]"
 pytest -q                 # unit tests
 python evals/run_evals.py # regression evals
 ```
@@ -207,11 +236,12 @@ Details and flags: [`evals/README.md`](evals/README.md).
 ## Development
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev,mcp]"
 pre-commit install
 ruff check . && ruff format --check .
 mypy
 pytest --cov
+pytest -m mcp             # integration tests against a real stdio server
 ```
 
 Regenerate the demo GIF with Docker: see [`demo/README.md`](demo/README.md).
@@ -227,7 +257,7 @@ src/orchestrator/
   guardrails.py     # allowlist, rate limit, approval gate, context fencing
   resilience.py     # timeout, bounded retries, circuit breaker
   audit.py          # structured audit log
-  mcp_client.py     # MCP transport adapter (remote tools as executors)
+  mcp_client.py     # MCP client: stdio transport + remote tool import (extra: mcp)
   providers/
     openai.py       # optional OpenAI adapter for LLMClient (extra: openai)
   tools/
@@ -236,7 +266,7 @@ src/orchestrator/
     examples.py     # synthetic executors (no credentials, no real data)
 docs/adr/           # architecture decision records
 evals/              # golden dataset + runner (README.md: modes and report)
-examples/           # runnable approval-flow walkthrough
+examples/           # approval-flow and MCP walkthroughs, demo MCP server
 demo/               # VHS tape + Dockerfile that record docs/demo.gif
 tests/              # unit tests incl. scripted LLM double
 ```

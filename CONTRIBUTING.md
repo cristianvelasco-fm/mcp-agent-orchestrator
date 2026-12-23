@@ -8,7 +8,7 @@ the checks a change must pass, and how changes are proposed.
 You need Python 3.11 or 3.12.
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev,mcp]"
 pre-commit install   # ruff and mypy run on every commit
 ```
 
@@ -23,6 +23,8 @@ mypy
 pytest -q --cov
 python evals/run_evals.py
 python examples/approval_flow.py
+pytest -q -m mcp                    # needs the mcp extra
+python examples/mcp_walkthrough.py
 ```
 
 ## Evals

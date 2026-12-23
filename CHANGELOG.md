@@ -21,11 +21,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `evals/README.md` describing metrics, modes and the report.
 - ADR-0004: provider adapters are optional extras and do not retry.
 - `CONTRIBUTING.md` and `CODEOWNERS`.
+- MCP over stdio: `StdioMCPTransport` on the official SDK and `import_mcp_tools`,
+  which registers a server's tools as `<prefix>__<name>`. Installed with the `mcp`
+  extra; the SDK and `jsonschema` are imported lazily and the core package never
+  imports them. Remote tools are WRITE unless listed in `read_only`, and their
+  annotations are recorded in the audit log (`tool.imported`) but never trusted.
+- Remote tool arguments are validated against the server's JSON Schema (Draft
+  2020-12), with `additionalProperties` treated as `false` when the schema does
+  not say otherwise.
+- Typed MCP errors: `MCPError`, `MCPProtocolError` and `MCPTransportError`
+  (retryable). A dead stdio session is never relaunched: later calls fail at once.
+- `ToolRegistry.add`, `ToolSpec.retry_safe` and the `tool.outcome_unknown` audit event.
+- Demo MCP server (`examples/mcp_server/server.py`) and `examples/mcp_walkthrough.py`.
+- ADR-0005: remote tools are untrusted by default.
 
 ### Changed
 
 - The evals runner wraps the model client in a shared recording wrapper used by
   both the scripted and live modes.
+- Retries are now a property of the tool: READ tools retry up to two times, WRITE
+  tools only if they accept an `idempotency_key`. **This also affects local WRITE
+  tools without an idempotency key**, which used to be retried and are now attempted
+  once; a failure is reported as "outcome unknown", because a timeout does not
+  prove the write did not happen.
+- `Orchestrator.execute_approved` fills `idempotency_key` for any tool that accepts
+  one, local or remote.
 
 ### Fixed
 

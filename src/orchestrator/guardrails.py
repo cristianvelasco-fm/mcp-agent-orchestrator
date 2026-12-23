@@ -17,6 +17,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import re
 import secrets
 import time
 from collections.abc import Callable
@@ -29,6 +30,36 @@ from .tools.schemas import StrictArgs, ToolAccess
 
 class GuardrailViolation(Exception):
     pass
+
+
+_SOURCE_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
+_ENVELOPE = re.compile(r'<tool_result source="[A-Za-z0-9_.-]*">\n(.*)\n</tool_result>', re.DOTALL)
+
+
+def fence_tool_result(tool_name: str, content: Any) -> str:
+    """Wrap a tool result as inert data for the model.
+
+    The body is JSON with every `<` written as the escape `\\u003c`. That is a
+    valid JSON escape, so the body decodes to exactly the same data, yet no
+    payload can contain a literal closing tag and break out of the envelope.
+    The tool name is model-controlled when the model hallucinates one, so it is
+    reduced to a safe character set before it reaches the `source` attribute.
+    """
+    src = _SOURCE_UNSAFE.sub("_", tool_name)
+    body = json.dumps(content, ensure_ascii=False, sort_keys=True, default=str)
+    body = body.replace("<", "\\u003c")
+    return f'<tool_result source="{src}">\n{body}\n</tool_result>'
+
+
+def unfence_tool_result(fenced: str) -> Any:
+    """Inverse of `fence_tool_result`; raises ValueError on a malformed envelope."""
+    match = _ENVELOPE.fullmatch(fenced)
+    if match is None:
+        raise ValueError("not a tool_result envelope")
+    try:
+        return json.loads(match.group(1))
+    except json.JSONDecodeError as e:
+        raise ValueError(f"invalid tool_result body: {e}") from e
 
 
 def action_digest(tool: str, args: dict[str, Any]) -> str:

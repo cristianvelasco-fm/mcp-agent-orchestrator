@@ -35,6 +35,18 @@ class StrictArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class RemoteArgs(StrictArgs):
+    """Arguments of a remote tool, already checked against its JSON Schema.
+
+    The registry validates remote calls with the server's own schema, so this
+    model must not reject fields it knows nothing about: it keeps them verbatim.
+    `model_dump(mode="json")` therefore returns exactly the validated input,
+    which keeps approval digests identical to local tools.
+    """
+
+    model_config = ConfigDict(extra="allow", str_strip_whitespace=False)
+
+
 class DateRange(StrictArgs):
     start: date
     end: date

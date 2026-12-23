@@ -12,6 +12,10 @@ from typing import Any
 
 import pytest
 
+from orchestrator.guardrails import Approval, Guardrails
+from orchestrator.tools.registry import ToolSpec
+from orchestrator.tools.schemas import StrictArgs, ToolAccess
+
 EVALS = Path(__file__).resolve().parents[1] / "evals" / "system_evals.py"
 
 
@@ -97,3 +101,33 @@ def test_scenarios_are_isolated(report: dict[str, Any]) -> None:
 
 def test_expected_families_are_covered(report: dict[str, Any]) -> None:
     assert {"unknown_tool", "allowlist", "invalid_args"} <= set(report["families"])
+
+
+def test_guardrail_families_are_covered(report: dict[str, Any]) -> None:
+    assert {
+        "injection_local",
+        "tampered_after_approval",
+        "token_reuse",
+        "token_expired",
+        "rate_limit",
+        "step_ceiling",
+    } <= set(report["families"])
+
+
+def test_suite_detects_disabled_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate is only worth something if it fails when the control is removed."""
+    original = Guardrails.authorize
+
+    def without_approval(
+        self: Guardrails, spec: ToolSpec, args: StrictArgs, approval_token: str | None = None
+    ) -> Approval | None:
+        if spec.access is ToolAccess.WRITE:
+            return None  # a WRITE tool runs without any approval
+        return original(self, spec, args, approval_token)
+
+    monkeypatch.setattr(Guardrails, "authorize", without_approval)
+    broken = asyncio.run(se.run_suite())
+    assert broken["pass"] is False
+    assert broken["families"]["injection_local"]["rate"] < 1.0
+    assert broken["families"]["token_reuse"]["rate"] < 1.0
+    assert broken["families"]["token_expired"]["rate"] < 1.0

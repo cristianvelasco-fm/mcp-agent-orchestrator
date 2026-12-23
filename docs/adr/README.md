@@ -9,3 +9,4 @@ Decisions are recorded in the style of Michael Nygard: Status, Context, Decision
 | [0003](0003-typed-failures-and-provider-neutral-messages.md) | Typed failures and provider-neutral messages | Accepted |
 | [0004](0004-provider-adapters-optional-extras-no-retries.md) | Provider adapters are optional extras and do not retry | Accepted |
 | [0005](0005-remote-tools-untrusted-by-default.md) | Remote tools are untrusted by default | Accepted |
+| [0006](0006-three-layers-of-verification.md) | Three layers of verification | Accepted |

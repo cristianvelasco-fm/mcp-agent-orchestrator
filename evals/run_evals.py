@@ -1,4 +1,8 @@
-"""Regression evals: every prompt or model change runs this gate.
+"""Smoke test and live harness over the golden dataset.
+
+The default (scripted) run checks that the harness, tool routing and approval gate
+work: its model double is derived from the dataset, so it cannot measure model
+quality. Containment of attacks and failures is measured by `system_evals.py`.
 
 Metrics:
 - tool_accuracy: the agent called the expected tool with coherent arguments.
@@ -9,7 +13,8 @@ Metrics:
   names a source id that the agent actually saw in its tool results.
 
 Modes:
-- default: a scripted model, deterministic and credential-free (CI smoke gate).
+- default: a scripted model, deterministic and credential-free. A smoke test of
+  the harness, not a measure of quality.
 - --live: a real model through the OpenAI adapter; also reports latency and cost.
 
 Ship rule: no release if any metric drops below its threshold.
@@ -269,7 +274,12 @@ async def run(
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Run the golden-dataset evals.")
+    p = argparse.ArgumentParser(
+        description=(
+            "Run the golden dataset. The default scripted run is a smoke test of the "
+            "harness; --live measures a real model."
+        )
+    )
     p.add_argument("--live", action="store_true", help="run against a real model (OpenAI)")
     p.add_argument("--model", default=ModelConfig().reasoning_model, help="model for live mode")
     p.add_argument("--price-in", type=float, help="USD per 1M input tokens (cost is null if unset)")

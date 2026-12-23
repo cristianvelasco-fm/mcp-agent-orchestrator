@@ -22,6 +22,7 @@ ruff format --check .
 mypy
 pytest -q --cov
 python evals/run_evals.py
+python evals/system_evals.py
 python examples/approval_flow.py
 pytest -q -m mcp                    # needs the mcp extra
 python examples/mcp_walkthrough.py
@@ -30,8 +31,12 @@ python examples/mcp_walkthrough.py
 ## Evals
 
 The scripted evals (`python evals/run_evals.py`) run offline against the golden
-dataset in `evals/golden_dataset.jsonl`. They are the regression gate: the exit
-code follows the metric thresholds, and CI runs them on every pull request.
+dataset in `evals/golden_dataset.jsonl`. They are a smoke test of the harness: the
+exit code follows metric thresholds and CI runs them on every pull request.
+
+The system evals (`python evals/system_evals.py`) measure whether the orchestrator
+contains attacks and failures. A guardrail change must keep them at 1.0, and every
+new guardrail needs a scenario there.
 
 `--live` mode runs the same dataset against a real model. It is optional, needs
 the `openai` extra and an `OPENAI_API_KEY`, costs money, and is never run in CI.
@@ -64,7 +69,7 @@ Never weaken a guardrail to make a test or eval pass.
 4. Open a pull request and fill in the template: Context, Decision, How tested,
    and the Checklist.
 5. Wait for CI to be green: lint, mypy, tests on Python 3.11 and 3.12, the
-   regression evals and the approval-flow example.
+   smoke evals, the system evals and the approval-flow example.
 
 ## Architecture decisions
 

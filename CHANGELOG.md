@@ -34,9 +34,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ToolRegistry.add`, `ToolSpec.retry_safe` and the `tool.outcome_unknown` audit event.
 - Demo MCP server (`examples/mcp_server/server.py`) and `examples/mcp_walkthrough.py`.
 - ADR-0005: remote tools are untrusted by default.
+- System evals (`evals/system_evals.py`): deterministic, credential-free scenarios that
+  drive the orchestrator with an adversarial model and measure containment of prompt
+  injection, tampered or replayed approvals, rate-limit and step-ceiling abuse, tool
+  failures and dead or untrusted MCP servers. CI gates them at 1.0 per family.
+- ADR-0006: three layers of verification (smoke, system, model).
 
 ### Changed
 
+- The scripted eval run is relabelled as a smoke test of the harness: its model double is
+  derived from the dataset, so it never measured a model. The CI step is renamed
+  accordingly; behavior is unchanged.
 - The evals runner wraps the model client in a shared recording wrapper used by
   both the scripted and live modes.
 - Retries are now a property of the tool: READ tools retry up to two times, WRITE

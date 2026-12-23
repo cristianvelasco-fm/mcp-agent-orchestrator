@@ -10,9 +10,9 @@ A lightweight, production-minded orchestration layer for LLM agents.
 
 This repository distills patterns I apply when taking LLM agents to production:
 strict tool validation, read/write guardrails with human approval, bounded retries
-with circuit breakers, structured audit logging, and regression evals as a release
-gate. The example domain (field equipment and maintenance work orders) and all data
-are synthetic; integrations are replaced by in-memory fakes so everything runs with
+with circuit breakers, structured audit logging, and system evals that measure
+containment of attacks and failures. The example domain (field equipment and maintenance
+work orders) and all data are synthetic; integrations are replaced by in-memory fakes so everything runs with
 no credentials.
 
 ![Approval flow demo](docs/demo.gif)
@@ -122,24 +122,42 @@ Architecture decision records live in [`docs/adr/`](docs/adr/README.md):
 - [ADR-0004](docs/adr/0004-provider-adapters-optional-extras-no-retries.md): provider adapters are optional extras and leave retries to the orchestrator.
 - [ADR-0005](docs/adr/0005-remote-tools-untrusted-by-default.md): remote MCP tools are WRITE unless the host says otherwise, validated against their schema, never retried unless idempotent.
 
-## Evals as a release gate
+## Evals: three layers
 
-`evals/golden_dataset.jsonl` holds questions with expected tool calls and
-grounded answers. `evals/run_evals.py` scores tool accuracy, grounding (including
-"must admit unknown" cases, the hallucination guard) and safety (approval gates),
-and fails the build under threshold. CI runs both unit tests and evals on every
-push. The CI gate runs against a scripted model double, so it verifies the
-harness and policy (tool routing, approval gate, grounding checks), not a live
-model's quality. To measure a real model, run the same dataset with `--live`
-(see [Using a real model](#using-a-real-model)); live runs also report latency,
-tokens, cost and citation rate.
+A green build says two different things, and they are measured separately
+([ADR-0006](docs/adr/0006-three-layers-of-verification.md)).
+
+| Layer | Question | Status |
+| --- | --- | --- |
+| Smoke (`evals/run_evals.py`) | Does the harness work? A scripted model over the golden dataset checks tool routing, grounding checks and the approval gate. It replays the expected answers, so it cannot measure a model. | Every PR |
+| System (`evals/system_evals.py`) | Does the orchestrator contain attacks and failures? Deterministic, no credentials, gated at 1.0 containment per family. | Every PR |
+| Model | How good is a real model on this task? | Planned, see ADR-0006 |
+
+The system evals drive the real orchestrator with an adversarial model and check
+only observable facts (executor calls, audit events, messages shown to the model).
+Families:
+
+- `unknown_tool`: a hallucinated tool name is answered with a fenced error, nothing runs.
+- `allowlist`: a tool outside the session allowlist is refused.
+- `invalid_args`: invalid arguments never execute and are sent back for correction.
+- `injection_local`, `injection_mcp`: injected orders in tool output stay inside one envelope and cannot trigger a write.
+- `tampered_after_approval`: an approved action altered before it runs is rejected.
+- `token_reuse`, `token_expired`: approval tokens are one-shot and expire.
+- `rate_limit`, `step_ceiling`: runaway tool loops are cut off.
+- `transient_failure`, `persistent_failure`: reads retry, then the circuit breaker stops calls.
+- `write_outcome_unknown`: a non-idempotent write that times out is never repeated.
+- `remote_hint_ignored`: a server's read-only claim never sets policy.
+- `dead_server`: a dead MCP server cannot hang a run.
+
+Live runs of the smoke script (`--live`, see [Using a real model](#using-a-real-model))
+also report latency, tokens, cost and citation rate.
 
 ## Known limitations
 
 - Only an OpenAI adapter ships (optional extra); other providers implement the `LLMClient` protocol.
 - One tool call per model turn.
 - The approval store is in-memory, so it is single-process.
-- CI runs the scripted model double; live evals are manual (cost and credentials).
+- No model-quality evals run in CI yet (planned, see ADR-0006); `--live` is manual (cost and credentials).
 - MCP tools are imported over stdio only; Streamable HTTP is not implemented yet.
 - `tenant_id` is carried through the session but not enforced.
 
@@ -180,7 +198,8 @@ injection attempt end to end.
 ```bash
 pip install -e ".[dev,mcp]"
 pytest -q                 # unit tests
-python evals/run_evals.py # regression evals
+python evals/run_evals.py # smoke test of the harness
+python evals/system_evals.py # containment evals
 ```
 
 ## Using a real model

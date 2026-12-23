@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import textwrap
 import time
@@ -154,3 +156,15 @@ async def test_dead_server_opens_the_breaker(
     assert result.answer == "done"
     with pytest.raises(CircuitOpen):
         agent.breakers["frag__ping"].before_call()
+
+
+def test_walkthrough_runs() -> None:
+    done = subprocess.run(
+        [sys.executable, str(WALKTHROUGH)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env={**os.environ, "NO_COLOR": "1"},
+    )
+    assert done.returncode == 0, done.stdout + done.stderr

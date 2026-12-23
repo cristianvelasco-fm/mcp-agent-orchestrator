@@ -16,12 +16,14 @@ from orchestrator import (
 from orchestrator.guardrails import ApprovalRequired, GuardrailViolation, unfence_tool_result
 from orchestrator.llm import ModelResponse
 from orchestrator.resilience import (
+    MAX_RETRIES,
     CircuitBreaker,
     CircuitOpen,
     RetryableError,
     call_with_resilience,
 )
-from orchestrator.tools.schemas import StrictArgs, ToolAccess
+from orchestrator.tools.registry import ToolSpec
+from orchestrator.tools.schemas import RemoteArgs, StrictArgs, ToolAccess
 
 
 class FakeClock:
@@ -435,3 +437,112 @@ async def test_unknown_tool_name_cannot_break_envelope():
     (message,) = tool_messages(llm)
     assert message["content"].splitlines()[0] == '<tool_result source="x___b">'
     assert message["content"].count("</tool_result>") == 1
+
+
+class FlakyExecutor:
+    """Fails with a retryable error `failures` times, then succeeds; counts calls."""
+
+    def __init__(self, failures: int):
+        self.failures = failures
+        self.calls = 0
+
+    async def __call__(self, args):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise RetryableError("timed out")
+        return {"ok": True}
+
+
+def remote_write_agent(executor, schema_props=None):
+    """An orchestrator whose only tool is a remote WRITE tool backed by `executor`."""
+    registry = ToolRegistry()
+    registry.add(
+        ToolSpec(
+            name="demo__write",
+            description="remote write",
+            args_model=RemoteArgs,
+            access=ToolAccess.WRITE,
+            executor=executor,
+            input_schema={
+                "type": "object",
+                "properties": schema_props or {"x": {"type": "string"}},
+            },
+        )
+    )
+    agent = Orchestrator(
+        llm=ScriptedLLM([]),
+        registry=registry,
+        guardrails=Guardrails(registry, SessionPolicy("tester", "tenant-1")),
+        audit=AuditLog(),
+    )
+    return agent
+
+
+async def approve_and_execute(agent, args):
+    pending = PendingAction.of("demo__write", agent.registry.validate("demo__write", args))
+    token = agent.guardrails.approve(pending, approver_id="supervisor-7")
+    return await agent.execute_approved("s1", pending.to_dict(), token)
+
+
+@pytest.fixture
+def no_backoff(monkeypatch):
+    monkeypatch.setattr("orchestrator.resilience.BASE_BACKOFF_S", 0.0)
+
+
+@pytest.mark.asyncio
+async def test_remote_write_not_retried(no_backoff):
+    executor = FlakyExecutor(failures=10)
+    agent = remote_write_agent(executor)
+    with pytest.raises(RetryableError, match="outcome unknown"):
+        await approve_and_execute(agent, {"x": "1"})
+    assert executor.calls == 1
+    unknown = [r for r in agent.audit.records if r["event"] == "tool.outcome_unknown"]
+    assert [r["tool"] for r in unknown] == ["demo__write"]
+
+
+@pytest.mark.asyncio
+async def test_read_still_retried(no_backoff):
+    executor = FlakyExecutor(failures=10)
+    registry = ToolRegistry()
+    registry.add(ToolSpec("flaky_read", "r", StrictArgs, ToolAccess.READ, executor))
+    llm = ScriptedLLM(
+        [ModelResponse(tool_name="flaky_read", tool_args={}), ModelResponse(text="done")]
+    )
+    agent = Orchestrator(
+        llm=llm,
+        registry=registry,
+        guardrails=Guardrails(registry, SessionPolicy("tester", "tenant-1")),
+        audit=AuditLog(),
+    )
+    await agent.run("s1", "read")
+    assert executor.calls == MAX_RETRIES + 1
+
+
+@pytest.mark.asyncio
+async def test_idempotent_write_retried(no_backoff):
+    executor = FlakyExecutor(failures=1)
+    agent = remote_write_agent(
+        executor, {"x": {"type": "string"}, "idempotency_key": {"type": "string"}}
+    )
+    result = await approve_and_execute(agent, {"x": "1"})
+    assert result == {"ok": True}
+    assert executor.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_local_write_without_key_not_retried(no_backoff):
+    class NoKey(StrictArgs):
+        x: str = "a"
+
+    executor = FlakyExecutor(failures=10)
+    registry = ToolRegistry()
+    registry.add(ToolSpec("demo__write", "w", NoKey, ToolAccess.WRITE, executor))
+    agent = Orchestrator(
+        llm=ScriptedLLM([]),
+        registry=registry,
+        guardrails=Guardrails(registry, SessionPolicy("tester", "tenant-1")),
+        audit=AuditLog(),
+    )
+    with pytest.raises(RetryableError, match="outcome unknown"):
+        await approve_and_execute(agent, {"x": "1"})
+    assert executor.calls == 1

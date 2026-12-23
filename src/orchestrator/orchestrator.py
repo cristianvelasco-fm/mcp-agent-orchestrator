@@ -23,8 +23,14 @@ from .guardrails import (
     fence_tool_result,
 )
 from .llm import SYSTEM_PROMPT, LLMClient, ModelConfig, ModelResponse, Task
-from .resilience import CircuitBreaker, CircuitOpen, RetryableError, call_with_resilience
-from .tools.registry import InvalidToolArgs, ToolNotFound, ToolRegistry
+from .resilience import (
+    MAX_RETRIES,
+    CircuitBreaker,
+    CircuitOpen,
+    RetryableError,
+    call_with_resilience,
+)
+from .tools.registry import InvalidToolArgs, ToolNotFound, ToolRegistry, ToolSpec
 
 MAX_STEPS = 6  # hard ceiling on tool hops per user turn
 
@@ -86,8 +92,20 @@ class Orchestrator:
         t0 = time.monotonic()
         try:
             result = await call_with_resilience(
-                partial(spec.executor, args), self._breaker(tool_name)
+                partial(spec.executor, args),
+                self._breaker(tool_name),
+                max_retries=_max_retries(spec),
             )
+        except RetryableError as e:
+            self.audit.tool_executed(
+                session_id, tool_name, (time.monotonic() - t0) * 1000, ok=False
+            )
+            if spec.retry_safe:
+                raise
+            # A timeout does not prove the write did not happen, so it was not
+            # retried; the host must check the remote state before trying again.
+            self.audit.tool_outcome_unknown(session_id, tool_name, str(e))
+            raise RetryableError(f"outcome unknown for '{tool_name}': {e}") from e
         except Exception:
             self.audit.tool_executed(
                 session_id, tool_name, (time.monotonic() - t0) * 1000, ok=False
@@ -193,7 +211,9 @@ class Orchestrator:
             t1 = time.monotonic()
             try:
                 result = await call_with_resilience(
-                    partial(spec.executor, args), self._breaker(tool_name)
+                    partial(spec.executor, args),
+                    self._breaker(tool_name),
+                    max_retries=_max_retries(spec),
                 )
             except (RetryableError, CircuitOpen) as e:
                 self.audit.tool_executed(
@@ -241,6 +261,11 @@ class Orchestrator:
             ),
             steps=MAX_STEPS,
         )
+
+
+def _max_retries(spec: ToolSpec) -> int:
+    """Retries are a property of the tool: only calls that cannot duplicate a write repeat."""
+    return MAX_RETRIES if spec.retry_safe else 0
 
 
 def _tool_error(tool: str, call_id: str, message: str) -> dict[str, Any]:

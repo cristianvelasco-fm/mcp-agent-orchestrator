@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
+from .resilience import RetryableError
 from .tools.schemas import StrictArgs
 
 
@@ -23,7 +24,15 @@ class MCPTransport(Protocol):
 
 
 class MCPError(Exception):
-    pass
+    """The tool ran and reported an error. Non-retryable: the same call fails again."""
+
+
+class MCPProtocolError(MCPError):
+    """The server's answer violated the protocol (e.g. an invalid result). Non-retryable."""
+
+
+class MCPTransportError(RetryableError):
+    """The channel failed: process died, EOF or connect timeout. Retry-eligible."""
 
 
 def mcp_executor(

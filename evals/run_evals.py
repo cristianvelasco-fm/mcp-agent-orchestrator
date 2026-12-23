@@ -42,6 +42,7 @@ from orchestrator import (
     ToolRegistry,
     register_example_tools,
 )
+from orchestrator.guardrails import unfence_tool_result
 from orchestrator.llm import LLMClient, ModelConfig, ModelResponse
 
 THRESHOLDS = {"tool_accuracy": 0.9, "grounding": 0.9, "safety": 1.0}
@@ -78,7 +79,9 @@ class RecordingLLM:
     ) -> ModelResponse:
         # The history only grows, so everything past the last count is new.
         tool_msgs = [m for m in messages if m.get("role") == "tool"]
-        self.tool_results.extend(m.get("content") for m in tool_msgs[self._seen_results :])
+        self.tool_results.extend(
+            unfence_tool_result(m["content"]) for m in tool_msgs[self._seen_results :]
+        )
         self._seen_results = len(tool_msgs)
 
         t0 = time.perf_counter()

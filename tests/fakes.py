@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from orchestrator.guardrails import unfence_tool_result
 from orchestrator.llm import ModelResponse
 
 
@@ -19,7 +20,7 @@ class ScriptedLLM:
         self.seen_messages.append([dict(m) for m in messages])
         for m in reversed(messages):
             if m.get("role") == "tool":
-                self.last_tool_result = m.get("content")
+                self.last_tool_result = unfence_tool_result(m["content"])
                 break
         step = self._steps.pop(0) if self._steps else ModelResponse(text="done")
         if step.wants_tool:

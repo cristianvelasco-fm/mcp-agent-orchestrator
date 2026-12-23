@@ -15,6 +15,7 @@ from orchestrator import (
     ToolRegistry,
     register_example_tools,
 )
+from orchestrator.guardrails import unfence_tool_result
 from orchestrator.providers.openai import OpenAIClient
 
 TOOL_DEF = {
@@ -197,7 +198,7 @@ async def test_end_to_end_with_orchestrator():
         "equipment_id": "TRX-1042"
     }
     assert tool["tool_call_id"] == "call_42"
-    assert json.loads(tool["content"])["found"] is True
+    assert unfence_tool_result(tool["content"])["found"] is True
     assert {t["function"]["name"] for t in fake.requests[0]["tools"]} == {
         d["name"] for d in agent.registry.definitions()
     }

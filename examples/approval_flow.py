@@ -35,7 +35,7 @@ from orchestrator import (
     ToolRegistry,
     register_example_tools,
 )
-from orchestrator.guardrails import ApprovalRequired
+from orchestrator.guardrails import ApprovalRequired, unfence_tool_result
 
 SESSION = "demo-session"
 APPROVER = "supervisor-7"
@@ -62,7 +62,7 @@ class ScriptedModel:
         temperature: float,
     ) -> ModelResponse:
         if messages and messages[-1].get("role") == "tool":
-            self.tool_results.append(messages[-1]["content"])
+            self.tool_results.append(unfence_tool_result(messages[-1]["content"]))
         return self._steps.pop(0) if self._steps else ModelResponse(text="done")
 
 

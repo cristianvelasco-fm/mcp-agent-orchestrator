@@ -15,7 +15,13 @@ from functools import partial
 from typing import Any
 
 from .audit import AuditLog
-from .guardrails import ApprovalRequired, Guardrails, GuardrailViolation, PendingAction
+from .guardrails import (
+    ApprovalRequired,
+    Guardrails,
+    GuardrailViolation,
+    PendingAction,
+    fence_tool_result,
+)
 from .llm import SYSTEM_PROMPT, LLMClient, ModelConfig, ModelResponse, Task
 from .resilience import CircuitBreaker, CircuitOpen, RetryableError, call_with_resilience
 from .tools.registry import InvalidToolArgs, ToolNotFound, ToolRegistry
@@ -221,7 +227,12 @@ class Orchestrator:
 
             self.audit.tool_executed(session_id, tool_name, (time.monotonic() - t1) * 1000, ok=True)
             messages.append(
-                {"role": "tool", "tool_call_id": call_id, "name": tool_name, "content": result}
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "name": tool_name,
+                    "content": fence_tool_result(tool_name, result),
+                }
             )
 
         return AgentResult(
@@ -234,4 +245,9 @@ class Orchestrator:
 
 
 def _tool_error(tool: str, call_id: str, message: str) -> dict[str, Any]:
-    return {"role": "tool", "tool_call_id": call_id, "name": tool, "content": {"error": message}}
+    return {
+        "role": "tool",
+        "tool_call_id": call_id,
+        "name": tool,
+        "content": fence_tool_result(tool, {"error": message}),
+    }

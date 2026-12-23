@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The evals runner wraps the model client in a shared recording wrapper used by
   both the scripted and live modes.
 
+### Fixed
+
+- Tool results are now wrapped in a `<tool_result>` envelope before reaching the
+  model. Earlier releases documented fencing but sent tool output unwrapped, so
+  injected instructions in tool output were not framed as data.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

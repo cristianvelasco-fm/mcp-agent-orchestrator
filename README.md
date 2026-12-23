@@ -78,8 +78,10 @@ reasoning and routing model names, but the loop currently uses only the reasonin
    host application after human review (never exposed as a tool). The approved
    action then runs without the model in the loop, so the model cannot swap
    arguments after approval.
-4. **Injection is assumed.** Retrieved content is fenced as inert data; nothing
-   inside it can change the execution policy. The real controls are in steps 1-3.
+4. **Injection is assumed.** Tool results and retrieved documents are fenced as
+   inert data before the model sees them, and nothing inside them can change the
+   execution policy. The fence only frames the data: the real boundary is
+   execution-side (the allowlist and the approval gate in steps 1-3).
 5. **Failures are typed, never fatal.** Unknown tool names and non-retryable tool
    errors are returned to the model as structured failures; they never crash the turn.
 6. **Everything is audited**: who asked, who approved, what the model wanted, what

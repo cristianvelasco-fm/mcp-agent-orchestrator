@@ -11,16 +11,20 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import BaseModel, ValidationError
 
 pytest.importorskip("mcp")
 pytest.importorskip("jsonschema")
 
 from fakes import ScriptedLLM
+from mcp import ConnectionClosedError, RequestTimeoutError
+from mcp import MCPError as SDKError
 
 from orchestrator import AuditLog, Guardrails, Orchestrator, SessionPolicy, ToolRegistry
 from orchestrator.llm import ModelResponse
 from orchestrator.mcp_client import (
     MCPError,
+    MCPProtocolError,
     MCPTransportError,
     StdioMCPTransport,
     import_mcp_tools,
@@ -168,3 +172,54 @@ def test_walkthrough_runs() -> None:
         env={**os.environ, "NO_COLOR": "1"},
     )
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+async def test_missing_sdk_raises_actionable_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "mcp", None)
+    with pytest.raises(ImportError, match=r"mcp-agent-orchestrator\[mcp\]"):
+        await demo_transport().__aenter__()
+
+
+async def _raise(exc: BaseException) -> None:
+    raise exc
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected", "marks_dead"),
+    [
+        (ConnectionClosedError(-32000, "Connection closed"), MCPTransportError, True),
+        (RequestTimeoutError(-32001, "slow"), MCPTransportError, False),
+        (BrokenPipeError("pipe"), MCPTransportError, True),
+        (SDKError(-32602, "bad params"), MCPError, False),
+    ],
+)
+async def test_sdk_failures_map_to_typed_errors(
+    exc: BaseException, expected: type[Exception], marks_dead: bool
+) -> None:
+    transport = demo_transport()
+    with pytest.raises(expected) as caught:
+        await transport._request(_raise(exc))
+    assert not (expected is MCPError and isinstance(caught.value, MCPTransportError))
+    assert transport._dead is True  # never entered, so closed either way
+    transport._dead = False
+    with pytest.raises(expected):
+        await transport._request(_raise(exc))
+    assert transport._dead is marks_dead
+
+
+async def test_invalid_server_result_is_a_protocol_error() -> None:
+    class Result(BaseModel):
+        n: int
+
+    transport = demo_transport()
+    with pytest.raises(MCPProtocolError):
+        await transport._request(_raise(_validation_error(Result)))
+    assert issubclass(MCPProtocolError, MCPError)
+
+
+def _validation_error(model: type[BaseModel]) -> ValidationError:
+    try:
+        model.model_validate({"n": "x"})
+    except ValidationError as e:
+        return e
+    raise AssertionError("expected a validation error")

@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `citation_rate` eval metric (reported, not gated).
 - `evals/README.md` describing metrics, modes and the report.
 - ADR-0004: provider adapters are optional extras and do not retry.
+- `CONTRIBUTING.md` and `CODEOWNERS`.
 
 ### Changed
 

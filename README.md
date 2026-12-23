@@ -214,6 +214,8 @@ pytest --cov
 
 Regenerate the demo GIF with Docker: see [`demo/README.md`](demo/README.md).
 
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full workflow.
+
 ## Layout
 
 ```

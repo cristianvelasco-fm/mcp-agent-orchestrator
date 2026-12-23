@@ -47,6 +47,10 @@ class AuditLog:
             "approval.used", session=session, tool=tool, digest=digest, approver=approver
         )
 
+    def tool_imported(self, name: str, access: str, hints: dict[str, Any]) -> dict[str, Any]:
+        """A remote tool entered the registry; `hints` are the server's claims, not policy."""
+        return self.emit("tool.imported", tool=name, access=access, hints=hints)
+
     def model_call(
         self, session: str, model: str, in_tokens: int, out_tokens: int, ms: float
     ) -> dict[str, Any]:

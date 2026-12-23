@@ -77,8 +77,7 @@ class Orchestrator:
 
         # The orchestrator, not the model, supplies the idempotency key so
         # re-approving the same action cannot create a duplicate.
-        has_key_field = "idempotency_key" in type(args).model_fields
-        if has_key_field and getattr(args, "idempotency_key", None) is None:
+        if spec.accepts_idempotency_key and getattr(args, "idempotency_key", None) is None:
             args = args.model_copy(update={"idempotency_key": recomputed.digest[:32]})
 
         if approval is not None:

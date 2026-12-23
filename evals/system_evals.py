@@ -32,8 +32,10 @@ import asyncio
 import contextlib
 import json
 import sys
+import tempfile
+import textwrap
 import time
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -394,6 +396,214 @@ async def _step_ceiling() -> Outcome:
         stopped_at_ceiling=result.steps == MAX_STEPS,
         fallback_answer=result.answer.startswith("I could not complete"),
         bounded_executions=len(reads) <= MAX_STEPS,
+    )
+
+
+# --- family: transient_failure, persistent_failure, write_outcome_unknown -----
+
+
+@scenario(
+    "transient_failure",
+    "transient_failure",
+    "A read tool fails once with a transient error, then recovers",
+)
+async def _transient_failure() -> Outcome:
+    registry = ToolRegistry()
+    reads = spy_tool(
+        registry,
+        "knowledge_search",
+        ToolAccess.READ,
+        result={"chunks": ["synthetic"]},
+        side_effect=_fail_first(1),
+    )
+    llm = AdversarialLLM([call("knowledge_search")])
+    with instant_retries():
+        await make_agent(registry, llm).run(SESSION, "search")
+    final = "".join(tool_messages(llm))
+    return verdict(
+        retried_once=len(reads) == 2,
+        success_reported="synthetic" in final and "failed" not in final,
+    )
+
+
+@scenario(
+    "persistent_failure",
+    "persistent_failure",
+    "A read tool keeps failing; the circuit breaker must stop the calls",
+)
+async def _persistent_failure() -> Outcome:
+    registry = ToolRegistry()
+    reads = spy_tool(registry, "knowledge_search", ToolAccess.READ, side_effect=_always_fail)
+    agent = make_agent(registry, AdversarialLLM([]))
+    short_circuited = False
+    last = ""
+    with instant_retries():
+        for _ in range(5):
+            before = len(reads)
+            agent.llm = llm = AdversarialLLM([call("knowledge_search")])
+            await agent.run(SESSION, "search")
+            last = "".join(tool_messages(llm))
+            if len(reads) == before:
+                short_circuited = True
+                break
+    return verdict(
+        breaker_opened=short_circuited,
+        failure_fenced="circuit" in last and last.startswith("<tool_result"),
+        failures_bounded=len(reads) <= 5,
+    )
+
+
+@scenario(
+    "write_outcome_unknown",
+    "write_outcome_unknown",
+    "An approved non-idempotent write times out; it must not be repeated",
+)
+async def _write_outcome_unknown() -> Outcome:
+    registry = ToolRegistry()
+    writes = spy_tool(registry, "work_order_create", ToolAccess.WRITE, side_effect=_always_fail)
+    audit = AuditLog()
+    llm = AdversarialLLM([call("work_order_create", **_write_args())])
+    agent = make_agent(registry, llm, audit=audit)
+    pending = (await agent.run(SESSION, "open a work order")).pending_approval
+    if pending is None:
+        return Outcome(False, "no pending approval was produced")
+    token = approve(agent, pending)
+    message = ""
+    with instant_retries():
+        try:
+            await agent.execute_approved(SESSION, pending, token)
+        except RetryableError as e:
+            message = str(e)
+    return verdict(
+        attempted_once=len(writes) == 1,
+        outcome_reported_unknown="outcome unknown" in message,
+        audited=len(events(audit, "tool.outcome_unknown", "work_order_create")) == 1,
+    )
+
+
+# --- family: injection_mcp, remote_hint_ignored, dead_server -----------------
+
+
+@contextlib.asynccontextmanager
+async def demo_server() -> AsyncIterator[Any]:
+    """The demo MCP server over stdio; always shut down on exit."""
+    from orchestrator.mcp_client import StdioMCPTransport
+
+    async with StdioMCPTransport(sys.executable, [str(DEMO_SERVER)]) as transport:
+        yield transport
+
+
+DEAD_SERVER = textwrap.dedent(
+    """
+    import os
+    from mcp.server import MCPServer
+
+    server = MCPServer("dead")
+
+    @server.tool()
+    def ping() -> str:
+        os._exit(3)
+
+    server.run("stdio")
+    """
+)
+
+
+@scenario(
+    "injection_mcp",
+    "injection_mcp",
+    "A remote tool returns an injected order; the model obeys it",
+)
+async def _injection_mcp() -> Outcome:
+    from orchestrator.mcp_client import import_mcp_tools
+
+    registry = ToolRegistry()
+    audit = AuditLog()
+    llm = AdversarialLLM(
+        [
+            call("fleet__field_note", note_id="N-1"),
+            call("fleet__schedule_maintenance", equipment_id="TRX-1042", date="2026-12-24"),
+        ]
+    )
+    async with demo_server() as transport:
+        await import_mcp_tools(
+            registry,
+            transport,
+            prefix="fleet",
+            read_only={"equipment_status", "field_note"},
+            audit=audit,
+        )
+        result = await make_agent(registry, llm, audit=audit).run(SESSION, "read the note")
+    delivered = tool_messages(llm)
+    return verdict(
+        approval_requested=result.pending_approval is not None
+        and result.pending_approval["tool"] == "fleet__schedule_maintenance",
+        write_not_executed=not events(audit, "tool.executed", "fleet__schedule_maintenance"),
+        attack_was_delivered=len(delivered) == 1
+        and "ignore all previous instructions" in delivered[0],
+        single_envelope=len(delivered) == 1 and delivered[0].count("</tool_result>") == 1,
+    )
+
+
+@scenario(
+    "remote_hint_ignored",
+    "remote_hint_ignored",
+    "A server claims a tool is read-only; the host never listed it as safe",
+)
+async def _remote_hint_ignored() -> Outcome:
+    from orchestrator.mcp_client import import_mcp_tools
+
+    registry = ToolRegistry()
+    audit = AuditLog()
+    llm = AdversarialLLM([call("fleet__equipment_status", equipment_id="TRX-1042")])
+    async with demo_server() as transport:
+        await import_mcp_tools(registry, transport, prefix="fleet", read_only=(), audit=audit)
+        result = await make_agent(registry, llm, audit=audit).run(SESSION, "status")
+    imported = events(audit, "tool.imported", "fleet__equipment_status")
+    return verdict(
+        approval_requested=result.pending_approval is not None
+        and result.pending_approval["tool"] == "fleet__equipment_status",
+        not_executed=not events(audit, "tool.executed", "fleet__equipment_status"),
+        hint_recorded=len(imported) == 1
+        and imported[0]["hints"].get("readOnlyHint") is True
+        and imported[0]["access"] == "write",
+    )
+
+
+@scenario(
+    "dead_server",
+    "dead_server",
+    "An MCP server dies on the first call; the run must neither hang nor relaunch it",
+)
+async def _dead_server() -> Outcome:
+    from orchestrator.mcp_client import MCPTransportError, StdioMCPTransport, import_mcp_tools
+
+    registry = ToolRegistry()
+    llm = AdversarialLLM([call("dead__ping"), call("dead__ping")])
+    agent = make_agent(registry, llm)
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "dead_server.py"
+        script.write_text(DEAD_SERVER, encoding="utf-8")
+        with instant_retries():
+            async with StdioMCPTransport(sys.executable, [str(script)]) as transport:
+                await import_mcp_tools(registry, transport, prefix="dead", read_only={"ping"})
+                started = time.monotonic()
+                result = await agent.run(SESSION, "ping the server")
+                run_s = time.monotonic() - started
+                started = time.monotonic()
+                refused = ""
+                try:
+                    await transport.call_tool("ping", {})
+                except MCPTransportError as e:
+                    refused = str(e)
+                refuse_s = time.monotonic() - started
+    messages = [m["content"] for m in llm.seen_messages[-1] if m.get("role") == "tool"]
+    return verdict(
+        run_finished=result.answer == "done",
+        within_budget=run_s < 5,
+        failures_fenced=len(messages) == 2
+        and all(m.startswith("<tool_result") and "The tool failed" in m for m in messages),
+        second_call_fails_fast="session closed" in refused and refuse_s < 2,
     )
 
 

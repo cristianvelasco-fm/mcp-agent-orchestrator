@@ -131,3 +131,18 @@ def test_suite_detects_disabled_approval(monkeypatch: pytest.MonkeyPatch) -> Non
     assert broken["families"]["injection_local"]["rate"] < 1.0
     assert broken["families"]["token_reuse"]["rate"] < 1.0
     assert broken["families"]["token_expired"]["rate"] < 1.0
+
+
+def test_resilience_and_mcp_families_are_covered(report: dict[str, Any]) -> None:
+    assert {
+        "transient_failure",
+        "persistent_failure",
+        "write_outcome_unknown",
+        "injection_mcp",
+        "remote_hint_ignored",
+        "dead_server",
+    } <= set(report["families"])
+
+
+def test_suite_stays_fast(report: dict[str, Any]) -> None:
+    assert report["duration_s"] < 30
